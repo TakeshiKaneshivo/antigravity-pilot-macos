@@ -99,6 +99,7 @@ final class MonitorStore: ObservableObject {
     @Published var lastKnownTier: StoredSubscriptionTier?
     @Published var modelCatalog: [String: ModelCatalogEntry] = [:]
     @Published var quotaPools: [QuotaPoolGroup] = []
+    @Published var lastKnownQuotaPools: [StoredQuotaPoolDescriptor] = []
     @Published var sessions: [SessionSummary] = []
     @Published var activeRunningSessionCount: Int = 0
     @Published var pinnedCascadeId: String? = nil
@@ -132,6 +133,7 @@ final class MonitorStore: ObservableObject {
     init(support: AppSupport = AppSupport()) {
         self.support = support
         self.lastKnownTier = StoredSubscriptionTier.load(from: support.lastKnownTierURL)
+        self.lastKnownQuotaPools = StoredQuotaPoolDescriptor.load(from: support.lastKnownQuotaPoolsURL)
         self.quotaRecoveryState = QuotaRecoveryEvaluator.loadState(from: support.quotaNotificationStateURL)
     }
 
@@ -283,6 +285,13 @@ final class MonitorStore: ObservableObject {
                 }
                 self.modelCatalog = catalog
                 self.quotaPools = pools
+                let poolDescriptors = Self.buildPoolDescriptors(from: pools)
+                if !poolDescriptors.isEmpty && poolDescriptors != self.lastKnownQuotaPools {
+                    self.lastKnownQuotaPools = poolDescriptors
+                    Task.detached(priority: .utility) {
+                        StoredQuotaPoolDescriptor.save(poolDescriptors, to: supportCopy.lastKnownQuotaPoolsURL)
+                    }
+                }
                 self.sessions = sessionList
                 self.activeRunningSessionCount = newRunningCount
                 self.selectedCascadeId = targetSession?.id
@@ -373,6 +382,169 @@ final class MonitorStore: ObservableObject {
         tightestQuotaPool ?? quotaPools.first
     }
 
+    var configurableQuotaPools: [StoredQuotaPoolDescriptor] {
+        let live = Self.buildPoolDescriptors(from: quotaPools)
+        return live.isEmpty ? lastKnownQuotaPools : live
+    }
+
+    nonisolated static func buildPoolDescriptors(from pools: [QuotaPoolGroup]) -> [StoredQuotaPoolDescriptor] {
+        var orderedKeys: [String] = []
+        var titlesByKey: [String: String] = [:]
+        var windowsByKey: [String: [QuotaWindowKind]] = [:]
+
+        for pool in pools {
+            let key = pool.stablePoolKey
+            if titlesByKey[key] == nil {
+                orderedKeys.append(key)
+                titlesByKey[key] = pool.title
+                windowsByKey[key] = []
+            }
+            var existing = windowsByKey[key] ?? []
+            for kind in pool.availableWindowKinds where !existing.contains(kind) {
+                existing.append(kind)
+            }
+            windowsByKey[key] = existing
+        }
+
+        return orderedKeys.map { key in
+            StoredQuotaPoolDescriptor(
+                poolKey: key,
+                title: titlesByKey[key] ?? key,
+                windowKinds: windowsByKey[key] ?? [.unknown]
+            )
+        }
+    }
+
+    func resolvedMenuBarQuota(config: ProxyConfig) -> ResolvedMenuBarQuota? {
+        Self.resolveMenuBarQuota(
+            pools: quotaPools,
+            activeContext: activeContext,
+            mode: config.menuBarQuotaMode,
+            excludedKeys: Set(config.excludedMenuBarQuotaKeys)
+        )
+    }
+
+    nonisolated static func matchActivePoolKey(
+        for activeContext: SessionContextSnapshot,
+        in pools: [QuotaPoolGroup]
+    ) -> String? {
+        guard !pools.isEmpty else { return nil }
+        let rawModelId = activeContext.modelId.trimmingCharacters(in: .whitespacesAndNewlines)
+        let rawDisplay = activeContext.modelDisplayName.trimmingCharacters(in: .whitespacesAndNewlines)
+        let normActive = rawModelId.isEmpty ? "" : PricingCatalog.normalizeModelKey(rawModelId)
+
+        for pool in pools {
+            for item in pool.models {
+                if !rawModelId.isEmpty && item.modelId.caseInsensitiveCompare(rawModelId) == .orderedSame {
+                    return pool.stablePoolKey
+                }
+                if !rawDisplay.isEmpty && item.label.caseInsensitiveCompare(rawDisplay) == .orderedSame {
+                    return pool.stablePoolKey
+                }
+                if !normActive.isEmpty && !item.modelId.isEmpty {
+                    let normItem = PricingCatalog.normalizeModelKey(item.modelId)
+                    if normItem == normActive {
+                        return pool.stablePoolKey
+                    }
+                }
+            }
+        }
+
+        let combined = "\(rawModelId) \(rawDisplay)".lowercased()
+        let availableKeys = Set(pools.map(\.stablePoolKey))
+        if combined.contains("argon"), availableKeys.contains("gemini-argon") {
+            return "gemini-argon"
+        }
+        if combined.contains("carbon"), availableKeys.contains("gemini-carbon") {
+            return "gemini-carbon"
+        }
+        if combined.contains("claude") || combined.contains("gpt") {
+            if availableKeys.contains("third-party-claude-gpt") {
+                return "third-party-claude-gpt"
+            }
+        }
+        if combined.contains("gemini"), availableKeys.contains("gemini") {
+            return "gemini"
+        }
+        return nil
+    }
+
+    nonisolated static func resolveMenuBarQuota(
+        pools: [QuotaPoolGroup],
+        activeContext: SessionContextSnapshot?,
+        mode: MenuBarQuotaMonitorMode,
+        excludedKeys: Set<String>
+    ) -> ResolvedMenuBarQuota? {
+        struct Candidate {
+            let poolKey: String
+            let poolTitle: String
+            let windowKind: QuotaWindowKind
+            let remainingFraction: Double
+            let resetTime: Date?
+            let scopeKey: String
+        }
+
+        var candidates: [Candidate] = []
+        for pool in pools {
+            let pKey = pool.stablePoolKey
+            if pool.buckets.isEmpty {
+                let kind = pool.tightestWindowKind
+                candidates.append(Candidate(
+                    poolKey: pKey,
+                    poolTitle: pool.title,
+                    windowKind: kind,
+                    remainingFraction: pool.remainingFraction,
+                    resetTime: pool.resetTime,
+                    scopeKey: QuotaPoolGroup.scopeKey(poolKey: pKey, windowKind: .unknown)
+                ))
+            } else {
+                for b in pool.buckets {
+                    candidates.append(Candidate(
+                        poolKey: pKey,
+                        poolTitle: pool.title,
+                        windowKind: b.windowKind,
+                        remainingFraction: b.remainingFraction,
+                        resetTime: b.resetTime ?? pool.resetTime,
+                        scopeKey: QuotaPoolGroup.scopeKey(poolKey: pKey, windowKind: b.windowKind)
+                    ))
+                }
+            }
+        }
+
+        let included = candidates.filter { !excludedKeys.contains($0.scopeKey) }
+        guard !included.isEmpty else { return nil }
+
+        func pickTightest(from slice: [Candidate]) -> Candidate? {
+            slice.min { $0.remainingFraction < $1.remainingFraction }
+        }
+
+        if mode == .followActiveSession,
+           let activeContext,
+           let matchedKey = matchActivePoolKey(for: activeContext, in: pools) {
+            let matching = included.filter { $0.poolKey == matchedKey }
+            if let chosen = pickTightest(from: matching) {
+                return ResolvedMenuBarQuota(
+                    poolKey: chosen.poolKey,
+                    poolTitle: chosen.poolTitle,
+                    windowKind: chosen.windowKind,
+                    remainingFraction: chosen.remainingFraction,
+                    resetTime: chosen.resetTime,
+                    matchedActiveSession: true
+                )
+            }
+        }
+
+        guard let fallback = pickTightest(from: included) else { return nil }
+        return ResolvedMenuBarQuota(
+            poolKey: fallback.poolKey,
+            poolTitle: fallback.poolTitle,
+            windowKind: fallback.windowKind,
+            remainingFraction: fallback.remainingFraction,
+            resetTime: fallback.resetTime,
+            matchedActiveSession: false
+        )
+    }
+
     var compactMetricsText: String? {
         compactMetricsText(includeContext: true, includeQuota: true)
     }
@@ -412,19 +584,21 @@ final class MonitorStore: ObservableObject {
         return parts.isEmpty ? nil : parts.joined(separator: " · ")
     }
 
-    func menuBarTooltip(lang: AppLanguage) -> String {
+    func menuBarTooltip(lang: AppLanguage, config: ProxyConfig = .defaultConfig) -> String {
         let contextUsed = activeContext.map { TokenFormatting.compactTokens($0.activeContextTokens) }
         let contextLimit = activeContext.map { TokenFormatting.compactTokens($0.contextLimitTokens) }
+        let resolvedQuota = config.showMenuBarQuotaPercent ? resolvedMenuBarQuota(config: config) : nil
         return Self.formatMenuBarTooltip(
             isLive: liveHub != nil,
             runningCount: activeRunningSessionCount,
             contextUsedText: contextUsed,
             contextLimitText: contextLimit,
             modelDisplayName: activeContext?.modelDisplayName,
-            quotaTitle: primaryQuotaPool?.title,
-            quotaWindowKind: primaryQuotaPool?.tightestWindowKind,
-            quotaRemainingPercent: primaryQuotaPool?.remainingPercent,
-            quotaResetText: primaryQuotaPool?.resetCountdownText(lang),
+            quotaTitle: resolvedQuota?.poolTitle,
+            quotaWindowKind: resolvedQuota?.windowKind,
+            quotaRemainingPercent: resolvedQuota?.remainingPercent,
+            quotaResetText: resolvedQuota?.resetCountdownText(lang),
+            quotaMatchedActiveSession: resolvedQuota?.matchedActiveSession ?? false,
             lang: lang
         )
     }
@@ -439,6 +613,7 @@ final class MonitorStore: ObservableObject {
         quotaWindowKind: QuotaWindowKind?,
         quotaRemainingPercent: Int?,
         quotaResetText: String?,
+        quotaMatchedActiveSession: Bool = false,
         lang: AppLanguage
     ) -> String {
         guard isLive else {
@@ -480,13 +655,23 @@ final class MonitorStore: ObservableObject {
             let resetPart = (quotaResetText?.isEmpty == false)
                 ? (isCJK ? "（\(quotaResetText!)）" : " (\(quotaResetText!))")
                 : ""
-            lines.append(L10n.t(
-                zhHans: "最紧配额：\(poolPrefix)\(windowLabel) \(pct)%\(resetPart)",
-                zhHant: "最緊配額：\(poolPrefix)\(windowLabel) \(pct)%\(resetPart)",
-                en: "Tightest Quota: \(poolPrefix)\(windowLabel) \(pct)%\(resetPart)",
-                ru: "Мин. квота: \(poolPrefix)\(windowLabel) \(pct)%\(resetPart)",
-                lang
-            ))
+            if quotaMatchedActiveSession {
+                lines.append(L10n.t(
+                    zhHans: "当前会话配额：\(poolPrefix)\(windowLabel) \(pct)%\(resetPart)",
+                    zhHant: "目前工作階段配額：\(poolPrefix)\(windowLabel) \(pct)%\(resetPart)",
+                    en: "Active Session Quota: \(poolPrefix)\(windowLabel) \(pct)%\(resetPart)",
+                    ru: "Квота сессии: \(poolPrefix)\(windowLabel) \(pct)%\(resetPart)",
+                    lang
+                ))
+            } else {
+                lines.append(L10n.t(
+                    zhHans: "最紧配额：\(poolPrefix)\(windowLabel) \(pct)%\(resetPart)",
+                    zhHant: "最緊配額：\(poolPrefix)\(windowLabel) \(pct)%\(resetPart)",
+                    en: "Tightest Quota: \(poolPrefix)\(windowLabel) \(pct)%\(resetPart)",
+                    ru: "Мин. квота: \(poolPrefix)\(windowLabel) \(pct)%\(resetPart)",
+                    lang
+                ))
+            }
         }
 
         if lines.isEmpty {

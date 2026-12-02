@@ -2,6 +2,7 @@ import SwiftUI
 
 struct UpdatePopoverView: View {
     @Environment(\.appLanguage) private var lang
+    @Environment(\.dismiss) private var dismiss
     @ObservedObject var appModel: AppModel
     @ObservedObject var updateStore: UpdateStore
 
@@ -180,6 +181,7 @@ struct UpdatePopoverView: View {
                     Button(L10n.t("忽略此版本", "Skip Version", lang)) {
                         appModel.config.skippedUpdateVersion = manifest.version
                         appModel.savePreferencesOnly()
+                        dismiss()
                     }
                     .buttonStyle(.bordered)
                     .controlSize(.small)

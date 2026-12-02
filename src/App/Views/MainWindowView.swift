@@ -89,6 +89,8 @@ struct MainWindowView: View {
     @State private var hoveredHeaderButton: String?
     @State private var showHelpPopover = false
     @State private var showUpdatePopover = false
+    @State private var showHeaderUpdatePopover = false
+    @State private var showAntigravityUpdatePopover = false
     @State private var isHoveringVersion = false
     @State private var isSidebarCollapsed: Bool = UserDefaults.standard.bool(forKey: "pilot.sidebarCollapsed")
 
@@ -140,7 +142,7 @@ struct MainWindowView: View {
                         case .plugin:
                             InAppPluginView(appModel: appModel)
                         case .settings:
-                            AdvancedSettingsView(appModel: appModel, onHideToMenuBar: onHideToMenuBar)
+                            AdvancedSettingsView(appModel: appModel, monitorStore: monitorStore, onHideToMenuBar: onHideToMenuBar)
                         }
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
@@ -170,7 +172,9 @@ struct MainWindowView: View {
             UserDefaults.standard.set(collapsed, forKey: Self.sidebarCollapsedKey)
         }
         .onChange(of: updateStore.openPopoverRequestCount) { _ in
-            if isSidebarCollapsed {
+            if hasActionableUpdate {
+                showHeaderUpdatePopover = true
+            } else if isSidebarCollapsed {
                 withAnimation(.easeInOut(duration: 0.22)) {
                     isSidebarCollapsed = false
                 }
@@ -184,6 +188,9 @@ struct MainWindowView: View {
                updateStore.availableVersionBadgeText(skippedVersion: appModel.config.skippedUpdateVersion) == nil {
                 updateStore.checkForUpdates(config: appModel.config, userInitiated: true)
             }
+        }
+        .onChange(of: antigravityUpdateStore.openPopoverRequestCount) { _ in
+            showAntigravityUpdatePopover = true
         }
     }
 
@@ -227,18 +234,6 @@ struct MainWindowView: View {
                                     RoundedRectangle(cornerRadius: 4, style: .continuous)
                                         .fill(isHoveringVersion || showUpdatePopover ? Color.primary.opacity(0.08) : Color.clear)
                                 )
-                                .overlay(alignment: .topTrailing) {
-                                    if hasActionableUpdate {
-                                        Circle()
-                                            .fill(Color.red)
-                                            .frame(width: 6.5, height: 6.5)
-                                            .overlay(
-                                                Circle()
-                                                    .strokeBorder(Color(NSColor.windowBackgroundColor), lineWidth: 1)
-                                            )
-                                            .offset(x: 2, y: -2)
-                                    }
-                                }
                         }
                         .buttonStyle(.plain)
                         .onHover { hovering in
@@ -399,11 +394,7 @@ struct MainWindowView: View {
 
     @ViewBuilder
     private var proxySidebarBadge: some View {
-        if antigravityUpdateStore.hasActionableUpdate(skippedVersion: appModel.config.skippedAntigravityVersion) {
-            Circle()
-                .fill(Color.blue)
-                .frame(width: 6.5, height: 6.5)
-        } else if appModel.runtimeStatusKind == .updateNeeded {
+        if appModel.runtimeStatusKind == .updateNeeded {
             Circle()
                 .fill(Color.orange)
                 .frame(width: 6.5, height: 6.5)
@@ -427,7 +418,11 @@ struct MainWindowView: View {
     }
 
     private var contentHeader: some View {
-        HStack(alignment: .center, spacing: 10) {
+        let pilotBadge = pilotUpdateHeaderBadge
+        let agBadge = antigravityUpdateHeaderBadge
+        let hasTrailingActions = pilotBadge != nil || agBadge != nil || selectedTab == .proxy
+
+        return HStack(alignment: .center, spacing: 10) {
             headerIconButton(
                 id: "sidebar",
                 systemName: "sidebar.left",
@@ -441,14 +436,6 @@ struct MainWindowView: View {
                     isSidebarCollapsed.toggle()
                 }
             }
-            .overlay(alignment: .topTrailing) {
-                if isSidebarCollapsed && hasActionableUpdate {
-                    Circle()
-                        .fill(Color.red)
-                        .frame(width: 6.5, height: 6.5)
-                        .offset(x: 2, y: -2)
-                }
-            }
             .keyboardShortcut("s", modifiers: [.command, .option])
 
             VStack(alignment: .leading, spacing: 2) {
@@ -458,12 +445,13 @@ struct MainWindowView: View {
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
+                    .truncationMode(.tail)
             }
 
-            Spacer()
+            Spacer(minLength: 8)
 
             if isSidebarCollapsed {
-                HStack(spacing: 5) {
+                HStack(spacing: 3) {
                     ForEach(MainTab.allCases) { tab in
                         let isSelected = selectedTab == tab
                         Button {
@@ -472,17 +460,68 @@ struct MainWindowView: View {
                             }
                         } label: {
                             Image(systemName: tab.symbolName)
-                                .font(.system(size: 11.5, weight: .semibold))
+                                .font(.system(size: 11, weight: .semibold))
                                 .foregroundStyle(isSelected ? .white : tab.tint)
-                                .frame(width: 24, height: 24)
-                                .background(isSelected ? tab.tint : tab.tint.opacity(0.12))
+                                .frame(width: 24, height: 22)
+                                .background(isSelected ? tab.tint : tab.tint.opacity(0.11))
                                 .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
                         }
                         .buttonStyle(.plain)
                         .help(tab.title(lang))
                     }
                 }
+                .padding(2)
+                .background(
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .fill(Color.primary.opacity(0.05))
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.75)
+                )
                 .transition(.opacity.combined(with: .scale(scale: 0.92, anchor: .trailing)))
+
+                if hasTrailingActions {
+                    Rectangle()
+                        .fill(Color.primary.opacity(0.12))
+                        .frame(width: 1, height: 14)
+                }
+            }
+
+            if let pilotBadge {
+                headerUpdateButton(
+                    id: "pilot-update",
+                    text: pilotBadge.text,
+                    symbol: pilotBadge.symbol,
+                    color: pilotBadge.color,
+                    isOpen: showHeaderUpdatePopover,
+                    help: pilotBadge.help
+                ) {
+                    showHeaderUpdatePopover.toggle()
+                }
+                .popover(isPresented: $showHeaderUpdatePopover, arrowEdge: .bottom) {
+                    UpdatePopoverView(appModel: appModel, updateStore: updateStore)
+                }
+            }
+
+            if let agBadge {
+                headerUpdateButton(
+                    id: "ag-update",
+                    text: agBadge.text,
+                    symbol: agBadge.symbol,
+                    color: agBadge.color,
+                    isOpen: showAntigravityUpdatePopover,
+                    help: agBadge.help
+                ) {
+                    showAntigravityUpdatePopover.toggle()
+                }
+                .popover(isPresented: $showAntigravityUpdatePopover, arrowEdge: .bottom) {
+                    AntigravityUpdatePopoverView(
+                        appModel: appModel,
+                        antigravityUpdateStore: antigravityUpdateStore,
+                        onHideToMenuBar: onHideToMenuBar
+                    )
+                }
             }
 
             if selectedTab == .proxy {
@@ -503,6 +542,174 @@ struct MainWindowView: View {
         .padding(.horizontal, 20)
         .padding(.top, 10)
         .padding(.bottom, 10)
+    }
+
+    private var pilotUpdateHeaderBadge: (text: String, symbol: String, color: Color, help: String)? {
+        switch updateStore.state {
+        case .available(let manifest, _, _, _):
+            guard manifest.version != appModel.config.skippedUpdateVersion else { return nil }
+            return (
+                "Pilot v\(manifest.version)",
+                "arrow.up.circle.fill",
+                .blue,
+                L10n.t(
+                    zhHans: "发现 Pilot 新版本 v\(manifest.version)，点击查看更新",
+                    zhHant: "發現 Pilot 新版本 v\(manifest.version)，點擊查看更新",
+                    en: "Pilot v\(manifest.version) available — click to update",
+                    ru: "Доступна версия Pilot v\(manifest.version) — нажмите для обновления",
+                    lang
+                )
+            )
+        case .downloading(let manifest, let downloaded, let total, _):
+            let pctSuffix = total > 0 ? " \(Int((min(max(Double(downloaded) / Double(total), 0), 1) * 100).rounded()))%" : "…"
+            return (
+                "Pilot v\(manifest.version)\(pctSuffix)",
+                "arrow.down.circle.fill",
+                .blue,
+                L10n.t(
+                    zhHans: "正在下载 Pilot v\(manifest.version)，点击查看进度",
+                    zhHant: "正在下載 Pilot v\(manifest.version)，點擊查看進度",
+                    en: "Downloading Pilot v\(manifest.version) — click for progress",
+                    ru: "Загрузка Pilot v\(manifest.version) — нажмите для прогресса",
+                    lang
+                )
+            )
+        case .verifying(let manifest, _), .installing(let manifest):
+            return (
+                "Pilot v\(manifest.version)…",
+                "arrow.triangle.2.circlepath",
+                .blue,
+                L10n.t(
+                    zhHans: "正在更新 Pilot v\(manifest.version)，点击查看状态",
+                    zhHant: "正在更新 Pilot v\(manifest.version)，點擊查看狀態",
+                    en: "Installing Pilot v\(manifest.version) — click for status",
+                    ru: "Установка Pilot v\(manifest.version) — статус",
+                    lang
+                )
+            )
+        case .readyForManualInstall(let manifest, _, _):
+            return (
+                "Pilot v\(manifest.version)",
+                "exclamationmark.circle.fill",
+                .orange,
+                L10n.t(
+                    zhHans: "Pilot v\(manifest.version) 需要手动安装，点击打开",
+                    zhHant: "Pilot v\(manifest.version) 需要手動安裝，點擊開啟",
+                    en: "Pilot v\(manifest.version) requires manual install — click to open",
+                    ru: "Для Pilot v\(manifest.version) нужна ручная установка",
+                    lang
+                )
+            )
+        case .idle, .checking, .upToDate, .failed:
+            return nil
+        }
+    }
+
+    private var antigravityUpdateHeaderBadge: (text: String, symbol: String, color: Color, help: String)? {
+        switch antigravityUpdateStore.state {
+        case .available(let installed, let manifest, _, _):
+            guard manifest.version != appModel.config.skippedAntigravityVersion else { return nil }
+            return (
+                "AG \(manifest.version)",
+                "arrow.down.circle.fill",
+                .teal,
+                L10n.t(
+                    zhHans: "发现 Antigravity 新版 \(installed) → \(manifest.version)，点击查看或更新",
+                    zhHant: "發現 Antigravity 新版 \(installed) → \(manifest.version)，點擊查看或更新",
+                    en: "Antigravity \(installed) → \(manifest.version) available — click to update",
+                    ru: "Доступен Antigravity \(installed) → \(manifest.version) — нажмите для обновления",
+                    lang
+                )
+            )
+        case .downloading(let manifest, let downloaded, let total, _):
+            let pctSuffix = total > 0 ? " \(Int((min(max(Double(downloaded) / Double(total), 0), 1) * 100).rounded()))%" : "…"
+            return (
+                "AG \(manifest.version)\(pctSuffix)",
+                "arrow.down.circle.fill",
+                .teal,
+                L10n.t(
+                    zhHans: "正在下载 Antigravity \(manifest.version)，点击查看进度",
+                    zhHant: "正在下載 Antigravity \(manifest.version)，點擊查看進度",
+                    en: "Downloading Antigravity \(manifest.version) — click for progress",
+                    ru: "Загрузка Antigravity \(manifest.version) — нажмите для прогресса",
+                    lang
+                )
+            )
+        case .verifying(let manifest, _),
+             .replacingAndRebuilding(let manifest, _):
+            return (
+                "AG \(manifest.version)…",
+                "arrow.triangle.2.circlepath",
+                .teal,
+                L10n.t(
+                    zhHans: "正在更新 Antigravity \(manifest.version)，点击查看进度",
+                    zhHant: "正在更新 Antigravity \(manifest.version)，點擊查看進度",
+                    en: "Updating Antigravity \(manifest.version) — click for progress",
+                    ru: "Обновление Antigravity \(manifest.version) — открыть прогресс",
+                    lang
+                )
+            )
+        case .readyForManualInstall(let manifest, _, _):
+            return (
+                "AG \(manifest.version)",
+                "exclamationmark.circle.fill",
+                .orange,
+                L10n.t(
+                    zhHans: "Antigravity \(manifest.version) 需要手动安装，点击查看",
+                    zhHant: "Antigravity \(manifest.version) 需要手動安裝，點擊查看",
+                    en: "Antigravity \(manifest.version) requires manual install — click to view",
+                    ru: "Для Antigravity \(manifest.version) нужна ручная установка",
+                    lang
+                )
+            )
+        case .idle, .checking, .upToDate, .failed:
+            return nil
+        }
+    }
+
+    private func headerUpdateButton(
+        id: String,
+        text: String,
+        symbol: String,
+        color: Color,
+        isOpen: Bool,
+        help: String,
+        action: @escaping () -> Void
+    ) -> some View {
+        let isHovered = hoveredHeaderButton == id
+        return Button(action: action) {
+            HStack(spacing: 4) {
+                Image(systemName: symbol)
+                    .font(.system(size: 11, weight: .semibold))
+                Text(text)
+                    .font(.system(size: 11, weight: .semibold, design: .rounded))
+                    .monospacedDigit()
+                    .lineLimit(1)
+                Image(systemName: "chevron.down")
+                    .font(.system(size: 8.5, weight: .bold))
+                    .rotationEffect(.degrees(isOpen ? 180 : 0))
+                    .opacity(0.8)
+            }
+            .foregroundStyle(color)
+            .padding(.horizontal, 8)
+            .frame(height: 24)
+            .background(
+                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    .fill(color.opacity(isOpen ? 0.22 : (isHovered ? 0.20 : 0.13)))
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    .strokeBorder(color.opacity(isOpen || isHovered ? 0.52 : 0.36), lineWidth: 0.75)
+            )
+            .contentShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+            .fixedSize(horizontal: true, vertical: false)
+        }
+        .buttonStyle(.plain)
+        .onHover { hovering in
+            hoveredHeaderButton = hovering ? id : (hoveredHeaderButton == id ? nil : hoveredHeaderButton)
+        }
+        .animation(.easeInOut(duration: 0.14), value: isOpen)
+        .help(help)
     }
 
     private func headerIconButton(

@@ -6,11 +6,14 @@ struct AdvancedSettingsView: View {
     @Environment(\.appLanguage) private var lang
     @Environment(\.colorScheme) private var colorScheme
     @ObservedObject var appModel: AppModel
+    @ObservedObject var monitorStore: MonitorStore
     var onHideToMenuBar: () -> Void
 
     @State private var isNoProxyExpanded = false
     @State private var isMaintenanceExpanded = false
-    @State private var isGuardianExpanded = true
+    @State private var isGuardianExpanded = false
+    @State private var isBehaviorExpanded = false
+    @State private var isQuotaScopeExpanded = false
     @State private var isNotificationPermissionDenied = false
 
     var body: some View {
@@ -47,6 +50,9 @@ struct AdvancedSettingsView: View {
             appModel.scheduleSaveNoProxy()
         }
         .onChange(of: appModel.config.enableMenuBarMonitor) { _ in
+            appModel.savePreferencesOnly()
+        }
+        .onChange(of: appModel.config.menuBarQuotaMode) { _ in
             appModel.savePreferencesOnly()
         }
         .onChange(of: appModel.config.preventSleepWhileRunning) { _ in
@@ -156,135 +162,176 @@ struct AdvancedSettingsView: View {
     }
 
     private var behaviorCard: some View {
-        PilotCard(padding: 10) {
+        let menuBarEnabled = appModel.config.enableMenuBarMonitor
+        return PilotCard(padding: 10) {
             VStack(alignment: .leading, spacing: 8) {
-                Label(L10n.t("菜单栏与开机自启", "Menu Bar & Login Item", lang), systemImage: "menubar.rectangle")
-                    .font(.subheadline.weight(.semibold))
-
-                Divider()
-
-                HStack(spacing: 10) {
-                    Toggle(
-                        L10n.t("显示顶部菜单栏图标", "Show Menu Bar Icon", lang),
-                        isOn: $appModel.config.enableMenuBarMonitor
-                    )
-                    .font(.callout)
-                    .help(L10n.t(
-                        zhHans: "关闭后不显示 macOS 顶部菜单栏小图标；关闭主窗口将直接退出 Pilot。",
-                        zhHant: "關閉後不顯示 macOS 頂部選單列小圖示；關閉主視窗將直接結束 Pilot。",
-                        en: "Hide the macOS top menu bar icon; closing the main window will quit Pilot.",
-                        ru: "Скрыть значок в строке меню macOS; закрытие главного окна завершит Pilot.",
-                        lang
-                    ))
-
-                    Spacer(minLength: 8)
-
-                    Text(L10n.t(
-                        zhHans: "关闭窗口后常驻菜单栏",
-                        zhHant: "關閉視窗後常駐選單列",
-                        en: "Minimize to menu bar on close",
-                        ru: "Сворачивать в меню при закрытии",
-                        lang
-                    ))
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                }
-
-                if appModel.config.enableMenuBarMonitor {
+                Button {
+                    withAnimation(.easeInOut(duration: 0.18)) {
+                        isBehaviorExpanded.toggle()
+                    }
+                } label: {
                     HStack(spacing: 8) {
-                        HStack(spacing: 6) {
-                            Text(L10n.t(
-                                zhHans: "菜单栏显示内容",
-                                zhHant: "選單列顯示內容",
-                                en: "Menu Bar Display",
-                                ru: "Строка меню",
-                                lang
-                            ))
-                            .font(.callout)
-                            .lineLimit(1)
-
-                            Text(menuBarPreviewText)
-                                .font(.system(.caption2, design: .monospaced))
-                                .foregroundStyle(.secondary)
-                                .padding(.horizontal, 6)
-                                .padding(.vertical, 2)
-                                .background(
-                                    Capsule()
-                                        .fill(Color.primary.opacity(0.05))
-                                )
-                                .lineLimit(1)
-                        }
+                        Label(L10n.t("菜单栏与开机自启", "Menu Bar & Login Item", lang), systemImage: "menubar.rectangle")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(.primary)
 
                         Spacer(minLength: 8)
 
-                        HStack(spacing: 6) {
-                            menuBarCheckboxChip(
-                                title: L10n.t(
-                                    zhHans: "运行状态",
-                                    zhHant: "執行狀態",
-                                    en: "Running",
-                                    ru: "Статус",
+                        PilotStatusPill(
+                            text: menuBarEnabled
+                                ? L10n.t(zhHans: "菜单栏已开", zhHant: "選單列已開", en: "Menu Bar On", ru: "Меню вкл.", lang)
+                                : L10n.t(zhHans: "菜单栏已关", zhHant: "選單列已關", en: "Menu Bar Off", ru: "Меню выкл.", lang),
+                            color: menuBarEnabled ? .green : .secondary,
+                            showDot: false
+                        )
+                        .help(menuBarPreviewText)
+
+                        PilotStatusPill(
+                            text: appModel.loginItemStatus,
+                            color: appModel.loginItemEnabled ? .green : .secondary,
+                            showDot: false
+                        )
+
+                        Image(systemName: "chevron.right")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.secondary)
+                            .rotationEffect(.degrees(isBehaviorExpanded ? 90 : 0))
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+
+                if isBehaviorExpanded {
+                    Divider()
+
+                    HStack(spacing: 10) {
+                        Toggle(
+                            L10n.t("显示顶部菜单栏图标", "Show Menu Bar Icon", lang),
+                            isOn: $appModel.config.enableMenuBarMonitor
+                        )
+                        .font(.callout)
+                        .help(L10n.t(
+                            zhHans: "关闭后不显示 macOS 顶部菜单栏小图标；关闭主窗口将直接退出 Pilot。",
+                            zhHant: "關閉後不顯示 macOS 頂部選單列小圖示；關閉主視窗將直接結束 Pilot。",
+                            en: "Hide the macOS top menu bar icon; closing the main window will quit Pilot.",
+                            ru: "Скрыть значок в строке меню macOS; закрытие главного окна завершит Pilot.",
+                            lang
+                        ))
+
+                        Spacer(minLength: 8)
+
+                        Text(L10n.t(
+                            zhHans: "关闭窗口后常驻菜单栏",
+                            zhHant: "關閉視窗後常駐選單列",
+                            en: "Minimize to menu bar on close",
+                            ru: "Сворачивать в меню при закрытии",
+                            lang
+                        ))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                    }
+
+                    if appModel.config.enableMenuBarMonitor {
+                        HStack(spacing: 8) {
+                            HStack(spacing: 6) {
+                                Text(L10n.t(
+                                    zhHans: "菜单栏显示内容",
+                                    zhHant: "選單列顯示內容",
+                                    en: "Menu Bar Display",
+                                    ru: "Строка меню",
                                     lang
-                                ),
-                                isOn: appModel.config.showMenuBarRunningStatus
-                            ) {
-                                appModel.config.showMenuBarRunningStatus.toggle()
-                                appModel.config.syncMenuBarMetricsMasterFlag()
-                                appModel.savePreferencesOnly()
+                                ))
+                                .font(.callout)
+                                .lineLimit(1)
+
+                                Text(menuBarPreviewText)
+                                    .font(.system(.caption2, design: .monospaced))
+                                    .foregroundStyle(.secondary)
+                                    .padding(.horizontal, 6)
+                                    .padding(.vertical, 2)
+                                    .background(
+                                        Capsule()
+                                            .fill(Color.primary.opacity(0.05))
+                                    )
+                                    .lineLimit(1)
                             }
 
-                            menuBarCheckboxChip(
-                                title: L10n.t(
-                                    zhHans: "上下文",
-                                    zhHant: "上下文",
-                                    en: "Context",
-                                    ru: "Контекст",
-                                    lang
-                                ),
-                                isOn: appModel.config.showMenuBarContextUsage
-                            ) {
-                                appModel.config.showMenuBarContextUsage.toggle()
-                                appModel.config.syncMenuBarMetricsMasterFlag()
-                                appModel.savePreferencesOnly()
-                            }
+                            Spacer(minLength: 8)
 
-                            menuBarCheckboxChip(
-                                title: L10n.t(
-                                    zhHans: "剩余配额",
-                                    zhHant: "剩餘配額",
-                                    en: "Quota",
-                                    ru: "Квота",
-                                    lang
-                                ),
-                                isOn: appModel.config.showMenuBarQuotaPercent
-                            ) {
-                                appModel.config.showMenuBarQuotaPercent.toggle()
-                                appModel.config.syncMenuBarMetricsMasterFlag()
-                                appModel.savePreferencesOnly()
+                            HStack(spacing: 6) {
+                                menuBarCheckboxChip(
+                                    title: L10n.t(
+                                        zhHans: "运行状态",
+                                        zhHant: "執行狀態",
+                                        en: "Running",
+                                        ru: "Статус",
+                                        lang
+                                    ),
+                                    isOn: appModel.config.showMenuBarRunningStatus
+                                ) {
+                                    appModel.config.showMenuBarRunningStatus.toggle()
+                                    appModel.config.syncMenuBarMetricsMasterFlag()
+                                    appModel.savePreferencesOnly()
+                                }
+
+                                menuBarCheckboxChip(
+                                    title: L10n.t(
+                                        zhHans: "上下文",
+                                        zhHant: "上下文",
+                                        en: "Context",
+                                        ru: "Контекст",
+                                        lang
+                                    ),
+                                    isOn: appModel.config.showMenuBarContextUsage
+                                ) {
+                                    appModel.config.showMenuBarContextUsage.toggle()
+                                    appModel.config.syncMenuBarMetricsMasterFlag()
+                                    appModel.savePreferencesOnly()
+                                }
+
+                                menuBarCheckboxChip(
+                                    title: L10n.t(
+                                        zhHans: "剩余配额",
+                                        zhHant: "剩餘配額",
+                                        en: "Quota",
+                                        ru: "Квота",
+                                        lang
+                                    ),
+                                    isOn: appModel.config.showMenuBarQuotaPercent
+                                ) {
+                                    appModel.config.showMenuBarQuotaPercent.toggle()
+                                    appModel.config.syncMenuBarMetricsMasterFlag()
+                                    appModel.savePreferencesOnly()
+                                }
                             }
                         }
+                        .padding(.leading, 18)
+
+                        if appModel.config.showMenuBarQuotaPercent {
+                            menuBarQuotaScopeSection
+                                .padding(.leading, 18)
+                        }
                     }
-                    .padding(.leading, 18)
-                }
 
-                Divider()
+                    Divider()
 
-                HStack {
-                    Toggle(
-                        L10n.t("开机登录时自动启动 Antigravity Pilot", "Launch Antigravity Pilot at login", lang),
-                        isOn: Binding(
-                            get: { appModel.loginItemEnabled },
-                            set: { appModel.setLoginItem($0) }
+                    HStack {
+                        Toggle(
+                            L10n.t("开机登录时自动启动 Antigravity Pilot", "Launch Antigravity Pilot at login", lang),
+                            isOn: Binding(
+                                get: { appModel.loginItemEnabled },
+                                set: { appModel.setLoginItem($0) }
+                            )
                         )
-                    )
-                    .font(.callout)
-                    Spacer()
-                    PilotStatusPill(
-                        text: appModel.loginItemStatus,
-                        color: appModel.loginItemEnabled ? .green : .secondary,
-                        showDot: false
-                    )
+                        .font(.callout)
+                        Spacer()
+                        PilotStatusPill(
+                            text: appModel.loginItemStatus,
+                            color: appModel.loginItemEnabled ? .green : .secondary,
+                            showDot: false
+                        )
+                    }
                 }
             }
         }
@@ -296,7 +343,20 @@ struct AdvancedSettingsView: View {
             parts.append("148K")
         }
         if appModel.config.showMenuBarQuotaPercent {
-            parts.append("5h 39%")
+            if monitorStore.liveHub != nil {
+                if let resolved = monitorStore.resolvedMenuBarQuota(config: appModel.config) {
+                    switch resolved.windowKind {
+                    case .fiveHour:
+                        parts.append("5h \(resolved.remainingPercent)%")
+                    case .weekly:
+                        parts.append("7d \(resolved.remainingPercent)%")
+                    case .unknown:
+                        parts.append("\(resolved.remainingPercent)%")
+                    }
+                }
+            } else if !hasExcludedAllCachedPools {
+                parts.append("5h 39%")
+            }
         }
         let metrics = parts.joined(separator: " · ")
         if appModel.config.showMenuBarRunningStatus {
@@ -312,6 +372,193 @@ struct AdvancedSettingsView: View {
             ru: "Только значок",
             lang
         )
+    }
+
+    private var hasExcludedAllCachedPools: Bool {
+        let pools = monitorStore.configurableQuotaPools
+        guard !pools.isEmpty else { return false }
+        let allKeys = pools.flatMap { pool in
+            pool.windowKinds.map { QuotaPoolGroup.scopeKey(poolKey: pool.poolKey, windowKind: $0) }
+        }
+        guard !allKeys.isEmpty else { return false }
+        return allKeys.allSatisfy { !appModel.config.isMenuBarQuotaKeyIncluded($0) }
+    }
+
+    private var menuBarQuotaScopeSection: some View {
+        let pools = monitorStore.configurableQuotaPools
+        let allKeys = pools.flatMap { pool in
+            pool.windowKinds.map { QuotaPoolGroup.scopeKey(poolKey: pool.poolKey, windowKind: $0) }
+        }
+        let selectedCount = allKeys.filter { appModel.config.isMenuBarQuotaKeyIncluded($0) }.count
+        let totalCount = allKeys.count
+        let hasExcluded = !appModel.config.excludedMenuBarQuotaKeys.isEmpty
+        let allExcluded = totalCount > 0 && selectedCount == 0
+        let modeLabel = appModel.config.menuBarQuotaMode.displayName(in: lang)
+        let summaryText = totalCount > 0 ? "\(modeLabel) · \(selectedCount)/\(totalCount)" : modeLabel
+
+        return VStack(alignment: .leading, spacing: 6) {
+            Button {
+                withAnimation(.easeInOut(duration: 0.18)) {
+                    isQuotaScopeExpanded.toggle()
+                }
+            } label: {
+                HStack(spacing: 8) {
+                    Text(L10n.t(
+                        zhHans: "配额监控范围",
+                        zhHant: "配額監控範圍",
+                        en: "Quota Monitor Scope",
+                        ru: "Область квоты",
+                        lang
+                    ))
+                    .font(.callout)
+                    .foregroundStyle(.primary)
+
+                    Spacer(minLength: 8)
+
+                    PilotStatusPill(
+                        text: summaryText,
+                        color: allExcluded ? .orange : .secondary,
+                        showDot: false
+                    )
+
+                    Image(systemName: "chevron.right")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                        .rotationEffect(.degrees(isQuotaScopeExpanded ? 90 : 0))
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+
+            if isQuotaScopeExpanded {
+                VStack(alignment: .leading, spacing: 7) {
+                    HStack(spacing: 10) {
+                        Text(L10n.t(
+                            zhHans: "配额监控策略",
+                            zhHant: "配額監控策略",
+                            en: "Quota Strategy",
+                            ru: "Режим квоты",
+                            lang
+                        ))
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                        .help(L10n.t(
+                            zhHans: "「跟随当前会话」优先显示当前活动会话所用模型所属配额池；「已选池中最低」始终显示所有已勾选池与窗口中的最低百分比。",
+                            zhHant: "「跟隨目前工作階段」優先顯示目前活躍工作階段所用模型所屬配額池；「已選池中最低」始終顯示所有已勾選池與視窗中的最低百分比。",
+                            en: "\"Follow active session\" prioritizes the quota pool of your active session's model; \"Lowest in scope\" always shows the lowest percentage across all selected pools and windows.",
+                            ru: "«По активной сессии» показывает пул модели текущей сессии; «Минимум из выбранных» всегда показывает минимальный процент среди отмеченных.",
+                            lang
+                        ))
+
+                        Spacer(minLength: 8)
+
+                        Picker("", selection: $appModel.config.menuBarQuotaMode) {
+                            ForEach(MenuBarQuotaMonitorMode.allCases) { mode in
+                                Text(mode.displayName(in: lang)).tag(mode)
+                            }
+                        }
+                        .labelsHidden()
+                        .pickerStyle(.menu)
+                        .frame(width: 185)
+                    }
+
+                    HStack(spacing: 8) {
+                        Text(L10n.t(
+                            zhHans: "监控范围（配额池 × 窗口）",
+                            zhHant: "監控範圍（配額池 × 視窗）",
+                            en: "Monitored Scope (Pool × Window)",
+                            ru: "Область мониторинга (пул × окно)",
+                            lang
+                        ))
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.secondary)
+
+                        Spacer(minLength: 8)
+
+                        if hasExcluded {
+                            Button {
+                                appModel.config.resetMenuBarQuotaScope()
+                                appModel.savePreferencesOnly()
+                            } label: {
+                                Text(L10n.t(
+                                    zhHans: "全部启用",
+                                    zhHant: "全部啟用",
+                                    en: "Select All",
+                                    ru: "Выбрать все",
+                                    lang
+                                ))
+                                .font(.caption2.weight(.medium))
+                                .foregroundStyle(Color.accentColor)
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+
+                    if pools.isEmpty {
+                        Text(L10n.t(
+                            zhHans: "启动 Antigravity 后将自动识别可用配额池（默认监控全部）。",
+                            zhHant: "啟動 Antigravity 後將自動識別可用配額池（預設監控全部）。",
+                            en: "Available quota pools will be detected automatically once Antigravity runs (all enabled by default).",
+                            ru: "Доступные пулы квот определятся автоматически после запуска Antigravity (по умолчанию включены все).",
+                            lang
+                        ))
+                        .font(.caption2)
+                        .foregroundStyle(.tertiary)
+                    } else {
+                        VStack(alignment: .leading, spacing: 6) {
+                            ForEach(pools) { pool in
+                                let poolKeys = pool.windowKinds.map {
+                                    QuotaPoolGroup.scopeKey(poolKey: pool.poolKey, windowKind: $0)
+                                }
+                                let anyIncluded = poolKeys.contains { appModel.config.isMenuBarQuotaKeyIncluded($0) }
+                                let allPoolIncluded = poolKeys.allSatisfy { appModel.config.isMenuBarQuotaKeyIncluded($0) }
+
+                                HStack(spacing: 8) {
+                                    Button {
+                                        appModel.config.setMenuBarQuotaKeys(poolKeys, included: !allPoolIncluded)
+                                        appModel.savePreferencesOnly()
+                                    } label: {
+                                        Text(pool.title)
+                                            .font(.caption.weight(.medium))
+                                            .foregroundStyle(anyIncluded ? .primary : .secondary)
+                                            .lineLimit(1)
+                                            .truncationMode(.tail)
+                                    }
+                                    .buttonStyle(.plain)
+
+                                    Spacer(minLength: 8)
+
+                                    HStack(spacing: 6) {
+                                        ForEach(pool.windowKinds, id: \.rawValue) { kind in
+                                            let key = QuotaPoolGroup.scopeKey(poolKey: pool.poolKey, windowKind: kind)
+                                            let included = appModel.config.isMenuBarQuotaKeyIncluded(key)
+                                            menuBarCheckboxChip(title: kind.shortLabel(lang), isOn: included) {
+                                                appModel.config.setMenuBarQuotaKey(key, included: !included)
+                                                appModel.savePreferencesOnly()
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        if allExcluded {
+                            Text(L10n.t(
+                                zhHans: "当前未勾选任何配额项，顶栏将暂不显示配额百分比。",
+                                zhHant: "目前未勾選任何配額項，頂列將暫不顯示配額百分比。",
+                                en: "No quota items selected; the menu bar will omit the quota percentage.",
+                                ru: "Квоты не выбраны — процент квоты в строке меню будет скрыт.",
+                                lang
+                            ))
+                            .font(.caption2)
+                            .foregroundStyle(.orange)
+                        }
+                    }
+                }
+                .padding(.leading, 12)
+                .padding(.top, 2)
+            }
+        }
     }
 
     private func menuBarCheckboxChip(

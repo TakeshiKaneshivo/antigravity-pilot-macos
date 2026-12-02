@@ -64,10 +64,6 @@ struct ProxyConfigView: View {
                     runningConflictBanner
                 }
 
-                if shouldShowAntigravityUpdateBanner {
-                    antigravityUpdateBanner
-                }
-
                 heroLaunchCard
 
                 EqualHeightTwoColumnLayout(spacing: 12, trailingWidth: 256) {
@@ -734,6 +730,10 @@ struct ProxyConfigView: View {
                     Button {
                         if case .failed = antigravityUpdateStore.state {
                             activeAntigravityPopover = (activeAntigravityPopover == .error ? nil : .error)
+                        } else if case .available = antigravityUpdateStore.state {
+                            antigravityUpdateStore.requestOpenUpdatePopover()
+                        } else if case .readyForManualInstall = antigravityUpdateStore.state {
+                            antigravityUpdateStore.requestOpenUpdatePopover()
                         } else {
                             appModel.refreshRuntimeStatus()
                             if appModel.config.skippedAntigravityVersion != nil {
@@ -923,149 +923,6 @@ struct ProxyConfigView: View {
         }
         .padding(12)
         .frame(width: 280)
-    }
-
-    private var shouldShowAntigravityUpdateBanner: Bool {
-        switch antigravityUpdateStore.state {
-        case .available(_, let manifest, _, _):
-            return manifest.version != appModel.config.skippedAntigravityVersion
-        case .downloading, .verifying, .replacingAndRebuilding, .readyForManualInstall:
-            return true
-        case .idle, .checking, .upToDate, .failed:
-            return false
-        }
-    }
-
-    @ViewBuilder
-    private var antigravityUpdateBanner: some View {
-        switch antigravityUpdateStore.state {
-        case .available(let installedVersion, let manifest, let route, _):
-            PilotCard(padding: 9, accentTint: .blue) {
-                HStack(spacing: 10) {
-                    Image(systemName: "arrow.down.circle.fill")
-                        .font(.callout)
-                        .foregroundStyle(.blue)
-
-                    VStack(alignment: .leading, spacing: 2) {
-                        HStack(spacing: 6) {
-                            Text(L10n.t(
-                                zhHans: "发现 Antigravity 新版 \(installedVersion) → \(manifest.version)",
-                                zhHant: "發現 Antigravity 新版 \(installedVersion) → \(manifest.version)",
-                                en: "Antigravity Update \(installedVersion) → \(manifest.version)",
-                                ru: "Доступен Antigravity \(installedVersion) → \(manifest.version)",
-                                lang
-                            ))
-                            .font(.callout.weight(.semibold))
-                            if let size = manifest.size, size > 0 {
-                                Text(ByteCountFormatter.string(fromByteCount: size, countStyle: .file))
-                                    .font(.caption2.monospacedDigit())
-                                    .foregroundStyle(.secondary)
-                            }
-                        }
-                        Text(route.localizedLabel(lang))
-                            .font(.caption2)
-                            .foregroundStyle(.secondary)
-                    }
-
-                    Spacer(minLength: 8)
-
-                    Button(L10n.t("忽略", "Ignore", lang)) {
-                        appModel.config.skippedAntigravityVersion = manifest.version
-                        appModel.savePreferencesOnly()
-                    }
-                    .controlSize(.small)
-                    .buttonStyle(.bordered)
-                    .disabled(isBusy)
-
-                    Button(L10n.t("一键更新原版并重建", "Update & Rebuild", lang)) {
-                        antigravityUpdateStore.startUpdateAndRebuild(appModel: appModel) {
-                            onHideToMenuBar()
-                        }
-                    }
-                    .controlSize(.small)
-                    .buttonStyle(.borderedProminent)
-                    .disabled(isBusy)
-                }
-            }
-
-        case .downloading(let manifest, let downloaded, let total, let route):
-            let fraction = total > 0 ? min(max(Double(downloaded) / Double(total), 0), 1) : 0
-            let percent = total > 0 ? Int((fraction * 100).rounded()) : 0
-            PilotCard(padding: 9, accentTint: .blue) {
-                VStack(alignment: .leading, spacing: 6) {
-                    HStack {
-                        Text(L10n.t(
-                            zhHans: "正在下载 Antigravity \(manifest.version)...",
-                            zhHant: "正在下載 Antigravity \(manifest.version)...",
-                            en: "Downloading Antigravity \(manifest.version)...",
-                            ru: "Загрузка Antigravity \(manifest.version)...",
-                            lang
-                        ))
-                        .font(.callout.weight(.semibold))
-                        Spacer()
-                        let downloadedStr = ByteCountFormatter.string(fromByteCount: downloaded, countStyle: .file)
-                        let totalStr = total > 0 ? ByteCountFormatter.string(fromByteCount: total, countStyle: .file) : "…"
-                        Text("\(downloadedStr) / \(totalStr) (\(percent)%) · \(route.localizedLabel(lang))")
-                            .font(.caption2.monospacedDigit())
-                            .foregroundStyle(.secondary)
-                        Button(L10n.t("取消", "Cancel", lang)) {
-                            antigravityUpdateStore.cancelDownload()
-                        }
-                        .controlSize(.small)
-                        .buttonStyle(.bordered)
-                    }
-                    PilotLinearBar(fraction: fraction, tint: .blue, height: 6)
-                }
-            }
-
-        case .verifying(let manifest, let stage), .replacingAndRebuilding(let manifest, let stage):
-            PilotCard(padding: 9, accentTint: .blue) {
-                HStack(spacing: 10) {
-                    ProgressView()
-                        .controlSize(.small)
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(L10n.t(
-                            zhHans: "正在更新 Antigravity \(manifest.version)",
-                            zhHant: "正在更新 Antigravity \(manifest.version)",
-                            en: "Updating Antigravity \(manifest.version)",
-                            ru: "Обновление Antigravity \(manifest.version)",
-                            lang
-                        ))
-                        .font(.callout.weight(.semibold))
-                        Text(stage)
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    }
-                    Spacer()
-                }
-            }
-
-        case .readyForManualInstall(_, _, let reason):
-            PilotCard(padding: 9, accentTint: .orange) {
-                HStack(spacing: 10) {
-                    Image(systemName: "folder.badge.gearshape")
-                        .foregroundStyle(.orange)
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(L10n.t("需手动更新 Antigravity", "Manual Antigravity Update", lang))
-                            .font(.callout.weight(.semibold))
-                        Text(reason)
-                            .font(.caption2)
-                            .foregroundStyle(.secondary)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                    Spacer(minLength: 8)
-                    Button(L10n.t("在 Finder 中显示", "Reveal in Finder", lang)) {
-                        antigravityUpdateStore.revealManualInstallerInFinder()
-                    }
-                    .controlSize(.small)
-                    .buttonStyle(.borderedProminent)
-                    .tint(.orange)
-                }
-            }
-
-        case .idle, .checking, .upToDate, .failed:
-            EmptyView()
-        }
     }
 
     private var hotUpdatePillColor: Color {

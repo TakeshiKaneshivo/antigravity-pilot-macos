@@ -55,6 +55,9 @@ final class BuilderAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegat
     private var cancellables = Set<AnyCancellable>()
     private var lastConsumedHookEpoch: Double = Date().timeIntervalSince1970
     private var lastReopenOpenedMainWindowAt: Date?
+    private var wakeObserver: NSObjectProtocol?
+    private var wakeCheckTask: Task<Void, Never>?
+    private var lastProxyHealthLevel: ProxyHealthLevel = .checking
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         appModel.load()
@@ -67,6 +70,14 @@ final class BuilderAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegat
             onOpenMonitorTab: { [weak self] in
                 self?.appModel.requestOpenTab(.monitor)
                 self?.showMainWindow()
+            },
+            onOpenUpdatePopover: { [weak self] in
+                self?.showMainWindow()
+                self?.updateStore.requestOpenUpdatePopover()
+            },
+            onOpenProxyTab: { [weak self] in
+                self?.showMainWindow()
+                self?.antigravityUpdateStore.requestOpenUpdatePopover()
             },
             onWillFocusAntigravity: { [weak self] in
                 guard let self else { return }
@@ -88,6 +99,7 @@ final class BuilderAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegat
             self?.handleHookEvents()
         }
         if FileManager.default.fileExists(atPath: appSupport.runtimeApp.path)
+            || appModel.config.autoCheckUpdates
             || appModel.config.notifyOnTaskComplete
             || appModel.config.notifyOnApprovalNeeded
             || appModel.config.notifyOnQuotaRecovered {
@@ -136,6 +148,23 @@ final class BuilderAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegat
                     NSWorkspace.shared.noteFileSystemChanged(bundleURL.path)
                 }
             }
+        }
+        updateStore.onUpdateAvailable = { [weak self] manifest in
+            guard let self else { return }
+            self.notificationService.postPilotUpdateAvailable(
+                version: manifest.version,
+                skippedVersion: self.appModel.config.skippedUpdateVersion,
+                lang: self.appModel.config.appLanguage
+            )
+        }
+        antigravityUpdateStore.onUpdateAvailable = { [weak self] installedVersion, manifest in
+            guard let self else { return }
+            self.notificationService.postAntigravityUpdateAvailable(
+                installedVersion: installedVersion,
+                newVersion: manifest.version,
+                skippedVersion: self.appModel.config.skippedAntigravityVersion,
+                lang: self.appModel.config.appLanguage
+            )
         }
         updateStore.startAutoCheckSchedule { [weak self] in
             self?.appModel.config ?? .defaultConfig
@@ -205,7 +234,42 @@ final class BuilderAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegat
             }
             .store(in: &cancellables)
 
+        appModel.$healthReport
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] report in
+                guard let self else { return }
+                let prev = self.lastProxyHealthLevel
+                self.lastProxyHealthLevel = report.level
+                if prev != .healthy && report.level == .healthy {
+                    self.triggerDueUpdateChecks(forceRetryIfFailed: true)
+                }
+            }
+            .store(in: &cancellables)
+
+        wakeObserver = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.didWakeNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                self.wakeCheckTask?.cancel()
+                self.wakeCheckTask = Task { @MainActor [weak self] in
+                    let delayNs = UInt64(UpdateCheckPolicy.wakeDelaySeconds * 1_000_000_000)
+                    try? await Task.sleep(nanoseconds: delayNs)
+                    guard !Task.isCancelled, let self else { return }
+                    self.triggerDueUpdateChecks()
+                }
+            }
+        }
+
         registerMainWindowIfNeeded()
+    }
+
+    private func triggerDueUpdateChecks(forceRetryIfFailed: Bool = false) {
+        let cfg = appModel.config
+        updateStore.checkIfDue(config: cfg, forceRetryIfFailed: forceRetryIfFailed)
+        antigravityUpdateStore.checkIfDue(config: cfg, forceRetryIfFailed: forceRetryIfFailed)
     }
 
     private func handleHookEvents() {
@@ -272,6 +336,12 @@ final class BuilderAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegat
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        wakeCheckTask?.cancel()
+        wakeCheckTask = nil
+        if let wakeObserver {
+            NSWorkspace.shared.notificationCenter.removeObserver(wakeObserver)
+            self.wakeObserver = nil
+        }
         powerAssertionService.releaseIfNeeded()
         notificationService.stopDarwinListener()
         SystemNotificationService.removePIDFileIfOwned(at: appModel.support.pilotPIDURL)
@@ -365,6 +435,10 @@ final class BuilderAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegat
         NSApp.setActivationPolicy(.accessory)
     }
 
+    func windowDidBecomeKey(_ notification: Notification) {
+        triggerDueUpdateChecks()
+    }
+
     func showMainWindow() {
         NSApp.setActivationPolicy(.regular)
         statusBarController?.closePopover()
@@ -372,6 +446,7 @@ final class BuilderAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegat
         appModel.clearSuccessFeedbackIfNeeded()
         appModel.refreshRuntimeStatus()
         appModel.refreshRunningInstances()
+        triggerDueUpdateChecks()
 
         if let window = findAndConfigureMainWindow() ?? NSApplication.shared.windows.first(where: { !($0 is NSPanel) && !$0.className.contains("NSStatusBar") }) {
             mainWindow = window
@@ -506,8 +581,9 @@ final class StatusBarController: NSObject, NSPopoverDelegate, NSMenuDelegate {
         let isLive = monitorStore.liveHub != nil
         let runningCount = (isLive && config.showMenuBarRunningStatus) ? monitorStore.activeRunningSessionCount : 0
         let contextTokens = isLive ? monitorStore.activeContext?.activeContextTokens : nil
-        let quotaPercent = isLive ? monitorStore.primaryQuotaPool?.remainingPercent : nil
-        let quotaWindowKind = isLive ? (monitorStore.primaryQuotaPool?.tightestWindowKind ?? .unknown) : .unknown
+        let resolvedQuota = (isLive && config.showMenuBarQuotaPercent) ? monitorStore.resolvedMenuBarQuota(config: config) : nil
+        let quotaPercent = resolvedQuota?.remainingPercent
+        let quotaWindowKind = resolvedQuota?.windowKind ?? .unknown
         let targetAttributedTitle = isLive
             ? Self.makeMenuBarAttributedTitle(
                 contextTokens: contextTokens,
@@ -517,13 +593,13 @@ final class StatusBarController: NSObject, NSPopoverDelegate, NSMenuDelegate {
                 includeQuota: config.showMenuBarQuotaPercent
             )
             : NSAttributedString(string: "")
-        let titleKey = "\(isLive)|\(targetAttributedTitle.string)|\(quotaWindowKind.rawValue)"
+        let titleKey = "\(isLive)|\(targetAttributedTitle.string)|\(quotaWindowKind.rawValue)|\(resolvedQuota?.poolKey ?? "")"
 
         if lastAttributedTitleKey != titleKey {
             button.attributedTitle = targetAttributedTitle
             lastAttributedTitleKey = titleKey
         }
-        let targetTooltip = monitorStore.menuBarTooltip(lang: config.appLanguage)
+        let targetTooltip = monitorStore.menuBarTooltip(lang: config.appLanguage, config: config)
         if button.toolTip != targetTooltip {
             button.toolTip = targetTooltip
         }
@@ -2793,6 +2869,227 @@ enum SmokeTestRunner {
                 && SystemNotificationService.isExternalFocusPending(now: fakeFocusNow.addingTimeInterval(0.5))
                 && !SystemNotificationService.isExternalFocusPending(now: fakeFocusNow.addingTimeInterval(2.0)),
             "SystemNotificationService filters helper processes and enforces reopen suppression window"
+        )
+
+        // 46. ProxyConfig menu bar quota mode & scope defaults / round-trip
+        let legacyQuotaCfg = try? JSONDecoder().decode(ProxyConfig.self, from: legacyCfgData)
+        var scopedCfg = ProxyConfig.defaultConfig
+        scopedCfg.menuBarQuotaMode = .tightestSelected
+        let claude5hKey = QuotaPoolGroup.scopeKey(poolKey: "third-party-claude-gpt", windowKind: .fiveHour)
+        let claudeWkKey = QuotaPoolGroup.scopeKey(poolKey: "third-party-claude-gpt", windowKind: .weekly)
+        scopedCfg.setMenuBarQuotaKeys([claude5hKey, claudeWkKey, claude5hKey], included: false)
+        let encodedScopedData = try? JSONEncoder().encode(scopedCfg)
+        let decodedScoped = encodedScopedData.flatMap { try? JSONDecoder().decode(ProxyConfig.self, from: $0) }
+        check(
+            legacyQuotaCfg?.menuBarQuotaMode == .followActiveSession
+                && legacyQuotaCfg?.excludedMenuBarQuotaKeys == []
+                && decodedScoped?.menuBarQuotaMode == .tightestSelected
+                && decodedScoped?.excludedMenuBarQuotaKeys == [claude5hKey, claudeWkKey].sorted()
+                && decodedScoped?.isMenuBarQuotaKeyIncluded(claude5hKey) == false
+                && decodedScoped?.isMenuBarQuotaKeyIncluded(QuotaPoolGroup.scopeKey(poolKey: "gemini", windowKind: .fiveHour)) == true,
+            "ProxyConfig defaults menuBarQuotaMode/excludedMenuBarQuotaKeys and round-trips quota scope"
+        )
+
+        // 47. Stable canonical pool keys & StoredQuotaPoolDescriptor persistence
+        let descriptorTmpDir = FileManager.default.temporaryDirectory.appendingPathComponent("pilot-pool-desc-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: descriptorTmpDir) }
+        let descriptorURL = descriptorTmpDir.appendingPathComponent("last_known_quota_pools.json")
+        let sampleDescriptors = [
+            StoredQuotaPoolDescriptor(poolKey: "gemini", title: "Gemini Models", windowKinds: [.fiveHour, .weekly]),
+            StoredQuotaPoolDescriptor(poolKey: "third-party-claude-gpt", title: "Claude and GPT models", windowKinds: [.fiveHour, .weekly])
+        ]
+        StoredQuotaPoolDescriptor.save(sampleDescriptors, to: descriptorURL)
+        let loadedDescriptors = StoredQuotaPoolDescriptor.load(from: descriptorURL)
+        check(
+            QuotaPoolGroup.canonicalPoolKey(title: "Claude and GPT models") == "third-party-claude-gpt"
+                && QuotaPoolGroup.canonicalPoolKey(title: "Claude models") == "third-party-claude-gpt"
+                && QuotaPoolGroup.canonicalPoolKey(title: "Gemini Models") == "gemini"
+                && QuotaPoolGroup.canonicalPoolKey(title: "Gemini 4 Argon") == "gemini-argon"
+                && QuotaPoolGroup.canonicalPoolKey(title: "DeepSeek Models") == "pool:deepseek models"
+                && loadedDescriptors == sampleDescriptors,
+            "QuotaPoolGroup canonicalPoolKey stays stable across renames and StoredQuotaPoolDescriptor persists"
+        )
+
+        // 48. MonitorStore.resolveMenuBarQuota scope filtering & follow-active-session resolution
+        let testNow = Date(timeIntervalSince1970: 1_750_000_000)
+        let geminiPool = QuotaPoolGroup(
+            id: "official|0|Gemini Models",
+            title: "Gemini Models",
+            remainingFraction: 0.80,
+            resetTime: testNow.addingTimeInterval(3600 * 48),
+            models: [
+                ModelQuotaItem(id: "g1", label: "Gemini 4 Neon (High)", modelId: "gemini-4-neon-high", remainingFraction: 1.0, resetTime: nil, resetTimeISO: nil, tagTitle: nil)
+            ],
+            buckets: [
+                QuotaWindowBucket(id: "g-5h", windowKind: .fiveHour, displayName: "5h", remainingFraction: 1.0, resetTime: testNow.addingTimeInterval(3600 * 4), resetTimeISO: nil, description: nil),
+                QuotaWindowBucket(id: "g-wk", windowKind: .weekly, displayName: "Weekly", remainingFraction: 0.80, resetTime: testNow.addingTimeInterval(3600 * 48), resetTimeISO: nil, description: nil)
+            ]
+        )
+        let claudePool = QuotaPoolGroup(
+            id: "official|1|Claude and GPT models",
+            title: "Claude and GPT models",
+            remainingFraction: 0.0,
+            resetTime: testNow.addingTimeInterval(3600 * 3),
+            models: [
+                ModelQuotaItem(id: "c1", label: "Claude Opus 5.5 (High)", modelId: "claude-opus-5-5-high", remainingFraction: 0.0, resetTime: nil, resetTimeISO: nil, tagTitle: nil)
+            ],
+            buckets: [
+                QuotaWindowBucket(id: "c-5h", windowKind: .fiveHour, displayName: "5h", remainingFraction: 0.0, resetTime: testNow.addingTimeInterval(3600 * 3), resetTimeISO: nil, description: nil),
+                QuotaWindowBucket(id: "c-wk", windowKind: .weekly, displayName: "Weekly", remainingFraction: 0.40, resetTime: testNow.addingTimeInterval(3600 * 72), resetTimeISO: nil, description: nil)
+            ]
+        )
+        let geminiCtx = SessionContextSnapshot(
+            cascadeId: "s-gem",
+            title: "Gemini Session",
+            modelId: "gemini-4-neon-high",
+            modelDisplayName: "Gemini 4 Neon (High)",
+            inputTokens: 1000,
+            cacheReadTokens: 0,
+            outputTokens: 100,
+            thinkingOutputTokens: 0,
+            responseOutputTokens: 100,
+            contextLimitTokens: 1_000_000,
+            timeToFirstTokenSec: nil,
+            streamingDurationSec: nil,
+            updatedAt: testNow
+        )
+        let claudeCtx = SessionContextSnapshot(
+            cascadeId: "s-cld",
+            title: "Claude Session",
+            modelId: "claude-opus-5-5-high",
+            modelDisplayName: "Claude Opus 5.5 (High)",
+            inputTokens: 1000,
+            cacheReadTokens: 0,
+            outputTokens: 100,
+            thinkingOutputTokens: 0,
+            responseOutputTokens: 100,
+            contextLimitTokens: 1_000_000,
+            timeToFirstTokenSec: nil,
+            streamingDurationSec: nil,
+            updatedAt: testNow
+        )
+        let bothPools = [geminiPool, claudePool]
+        let geminiWkKey = QuotaPoolGroup.scopeKey(poolKey: "gemini", windowKind: .weekly)
+        let gemini5hKey = QuotaPoolGroup.scopeKey(poolKey: "gemini", windowKind: .fiveHour)
+
+        let resTightAll = MonitorStore.resolveMenuBarQuota(pools: bothPools, activeContext: geminiCtx, mode: .tightestSelected, excludedKeys: [])
+        let resTightNoClaude = MonitorStore.resolveMenuBarQuota(pools: bothPools, activeContext: nil, mode: .tightestSelected, excludedKeys: [claude5hKey, claudeWkKey])
+        let resTightGemini5hOnly = MonitorStore.resolveMenuBarQuota(pools: bothPools, activeContext: nil, mode: .tightestSelected, excludedKeys: [claude5hKey, claudeWkKey, geminiWkKey])
+        let resFollowGemini = MonitorStore.resolveMenuBarQuota(pools: bothPools, activeContext: geminiCtx, mode: .followActiveSession, excludedKeys: [])
+        let resFollowClaude = MonitorStore.resolveMenuBarQuota(pools: bothPools, activeContext: claudeCtx, mode: .followActiveSession, excludedKeys: [])
+        let resFollowClaudeExcluded = MonitorStore.resolveMenuBarQuota(pools: bothPools, activeContext: claudeCtx, mode: .followActiveSession, excludedKeys: [claude5hKey, claudeWkKey])
+        let resAllExcluded = MonitorStore.resolveMenuBarQuota(pools: bothPools, activeContext: geminiCtx, mode: .followActiveSession, excludedKeys: [claude5hKey, claudeWkKey, gemini5hKey, geminiWkKey])
+        let fallbackPool = QuotaPoolGroup(id: "fb", title: "Fallback Pool", remainingFraction: 0.5, resetTime: nil, models: [], buckets: [])
+        let fbUnknownKey = QuotaPoolGroup.scopeKey(poolKey: fallbackPool.stablePoolKey, windowKind: .unknown)
+        let resFallbackExcluded = MonitorStore.resolveMenuBarQuota(pools: [fallbackPool], activeContext: nil, mode: .tightestSelected, excludedKeys: [fbUnknownKey])
+        let tipActiveSessionZh = MonitorStore.formatMenuBarTooltip(
+            isLive: true,
+            runningCount: 0,
+            contextUsedText: "10.0K",
+            contextLimitText: "1.00M",
+            modelDisplayName: "Gemini 4 Neon",
+            quotaTitle: "Gemini Models",
+            quotaWindowKind: .weekly,
+            quotaRemainingPercent: 80,
+            quotaResetText: "2天后重置",
+            quotaMatchedActiveSession: true,
+            lang: .zhHans
+        )
+        check(
+            resTightAll?.poolKey == "third-party-claude-gpt" && resTightAll?.remainingPercent == 0 && resTightAll?.matchedActiveSession == false
+                && resTightNoClaude?.poolKey == "gemini" && resTightNoClaude?.windowKind == .weekly && resTightNoClaude?.remainingPercent == 80
+                && resTightGemini5hOnly?.poolKey == "gemini" && resTightGemini5hOnly?.windowKind == .fiveHour && resTightGemini5hOnly?.remainingPercent == 100
+                && resFollowGemini?.poolKey == "gemini" && resFollowGemini?.windowKind == .weekly && resFollowGemini?.remainingPercent == 80 && resFollowGemini?.matchedActiveSession == true
+                && resFollowClaude?.poolKey == "third-party-claude-gpt" && resFollowClaude?.windowKind == .fiveHour && resFollowClaude?.remainingPercent == 0 && resFollowClaude?.matchedActiveSession == true
+                && resFollowClaudeExcluded?.poolKey == "gemini" && resFollowClaudeExcluded?.remainingPercent == 80 && resFollowClaudeExcluded?.matchedActiveSession == false
+                && resAllExcluded == nil
+                && resFallbackExcluded == nil
+                && tipActiveSessionZh.contains("当前会话配额：Gemini Models · 每周 80%"),
+            "MonitorStore.resolveMenuBarQuota enforces pool/window scope, follows active session model, and formats tooltip"
+        )
+
+        // 49. Pilot & Antigravity update notification per-version deduplication & skip check
+        check(
+            SystemNotificationService.shouldNotifyVersionUpdate(version: "0.2.3", skippedVersion: nil, lastNotifiedVersion: nil)
+                && SystemNotificationService.shouldNotifyVersionUpdate(version: "0.2.3", skippedVersion: "0.2.2", lastNotifiedVersion: "0.2.2")
+                && !SystemNotificationService.shouldNotifyVersionUpdate(version: "0.2.3", skippedVersion: nil, lastNotifiedVersion: "0.2.3")
+                && !SystemNotificationService.shouldNotifyVersionUpdate(version: "0.2.3", skippedVersion: "0.2.3", lastNotifiedVersion: nil)
+                && !SystemNotificationService.shouldNotifyVersionUpdate(version: "  ", skippedVersion: nil, lastNotifiedVersion: nil),
+            "SystemNotificationService notifies once per new Pilot/Antigravity version and respects skipped versions"
+        )
+
+        // 50. UpdateCheckPolicy cooldown, 15m silent-failure retry cap & proxy recovery catch-up
+        let policyNow = Date(timeIntervalSince1970: 1_760_000_000)
+        check(
+            UpdateCheckPolicy.shouldRunSilentCheck(
+                now: policyNow,
+                lastSuccessAt: nil,
+                lastAttemptAt: nil,
+                lastAttemptFailed: false,
+                consecutiveFailures: 0,
+                successIntervalSeconds: UpdateCheckPolicy.pilotIntervalSeconds
+            )
+                && !UpdateCheckPolicy.shouldRunSilentCheck(
+                    now: policyNow,
+                    lastSuccessAt: policyNow.addingTimeInterval(-2 * 3600),
+                    lastAttemptAt: policyNow.addingTimeInterval(-2 * 3600),
+                    lastAttemptFailed: false,
+                    consecutiveFailures: 0,
+                    successIntervalSeconds: UpdateCheckPolicy.pilotIntervalSeconds,
+                    forceRetryOnRecovery: true
+                )
+                && UpdateCheckPolicy.shouldRunSilentCheck(
+                    now: policyNow,
+                    lastSuccessAt: policyNow.addingTimeInterval(-6 * 3600 - 1),
+                    lastAttemptAt: policyNow.addingTimeInterval(-6 * 3600 - 1),
+                    lastAttemptFailed: false,
+                    consecutiveFailures: 0,
+                    successIntervalSeconds: UpdateCheckPolicy.pilotIntervalSeconds
+                )
+                && !UpdateCheckPolicy.shouldRunSilentCheck(
+                    now: policyNow,
+                    lastSuccessAt: nil,
+                    lastAttemptAt: policyNow.addingTimeInterval(-5 * 60),
+                    lastAttemptFailed: true,
+                    consecutiveFailures: 1,
+                    successIntervalSeconds: UpdateCheckPolicy.pilotIntervalSeconds
+                )
+                && UpdateCheckPolicy.shouldRunSilentCheck(
+                    now: policyNow,
+                    lastSuccessAt: nil,
+                    lastAttemptAt: policyNow.addingTimeInterval(-15 * 60 - 1),
+                    lastAttemptFailed: true,
+                    consecutiveFailures: 1,
+                    successIntervalSeconds: UpdateCheckPolicy.pilotIntervalSeconds
+                )
+                && UpdateCheckPolicy.shouldRunSilentCheck(
+                    now: policyNow,
+                    lastSuccessAt: nil,
+                    lastAttemptAt: policyNow.addingTimeInterval(-30),
+                    lastAttemptFailed: true,
+                    consecutiveFailures: 1,
+                    successIntervalSeconds: UpdateCheckPolicy.pilotIntervalSeconds,
+                    forceRetryOnRecovery: true
+                )
+                && !UpdateCheckPolicy.shouldRunSilentCheck(
+                    now: policyNow,
+                    lastSuccessAt: nil,
+                    lastAttemptAt: policyNow.addingTimeInterval(-20 * 60),
+                    lastAttemptFailed: true,
+                    consecutiveFailures: 3,
+                    successIntervalSeconds: UpdateCheckPolicy.pilotIntervalSeconds
+                )
+                && UpdateCheckPolicy.shouldRunSilentCheck(
+                    now: policyNow,
+                    lastSuccessAt: nil,
+                    lastAttemptAt: policyNow.addingTimeInterval(-6 * 3600 - 1),
+                    lastAttemptFailed: true,
+                    consecutiveFailures: 3,
+                    successIntervalSeconds: UpdateCheckPolicy.pilotIntervalSeconds
+                )
+                && UpdateCheckPolicy.shouldScheduleRetry(consecutiveFailures: 3)
+                && !UpdateCheckPolicy.shouldScheduleRetry(consecutiveFailures: 4),
+            "UpdateCheckPolicy enforces 6h cooldown, 15m failure retries capped at 3, and recovery catch-up"
         )
 
         exit(tracker.hasFailed ? 1 : 0)

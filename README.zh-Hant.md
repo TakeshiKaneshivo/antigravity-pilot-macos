@@ -111,7 +111,7 @@ curl -fsSL https://raw.githubusercontent.com/TakeshiKaneshivo/antigravity-pilot-
 
 **方式 B：手動下載 DMG**
 
-前往 [Releases](https://github.com/TakeshiKaneshivo/antigravity-pilot-macos/releases) 下載 `Antigravity-Pilot-v0.2.1-macOS13-universal.dmg`（或參考[本機建置與測試](#本機建置與測試)自行編譯），開啟映像檔後將 `Antigravity Pilot.app` 拖入 `Applications`。
+前往 [Releases](https://github.com/TakeshiKaneshivo/antigravity-pilot-macos/releases) 下載 `Antigravity-Pilot-v0.2.2-macOS13-universal.dmg`（或參考[本機建置與測試](#本機建置與測試)自行編譯），開啟映像檔後將 `Antigravity Pilot.app` 拖入 `Applications`。
 
 > **提示**：應用採用本機 ad-hoc 簽章，若經瀏覽器下載並首次開啟時出現「**已損毀，無法打開**」或「**無法驗證開發者**」，改用方式 A 或執行以下指令清除隔離屬性即可：
 >
@@ -197,9 +197,9 @@ npm --prefix src/McpAppWeb run typecheck && ./build.sh --build-web --dmg
 ```
 
 - **建置參數**：`--native` 僅編本機架構；`--clean` 清除 `build/.cache` 冷重建；`--notes-file <path>` 傳入發佈說明。
-- **環境變數**：支援覆寫 `APP_VERSION`（`0.2.1`）、`MIN_MACOS`（`13.0`）、`ARCHS`（`"arm64 x86_64"`）與 `GITHUB_REPO`。
+- **環境變數**：支援覆寫 `APP_VERSION`（`0.2.2`）、`MIN_MACOS`（`13.0`）、`ARCHS`（`"arm64 x86_64"`）與 `GITHUB_REPO`。
 
-主要產物：`build/Antigravity Pilot.app`、`build/Antigravity-Pilot-v0.2.1-macOS13-universal.dmg`、`build/latest.json`、`build/antigravity-pilot-mcp`、`build/libantigravity_proxy.dylib`、`build/AntigravityProxyLauncher`、`build/test_client`。
+主要產物：`build/Antigravity Pilot.app`、`build/Antigravity-Pilot-v0.2.2-macOS13-universal.dmg`、`build/latest.json`、`build/antigravity-pilot-mcp`、`build/libantigravity_proxy.dylib`、`build/AntigravityProxyLauncher`、`build/test_client`。
 
 ### 自動化校驗與本機抓包測試
 

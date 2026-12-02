@@ -23,10 +23,14 @@ final class SystemNotificationService: NSObject, UNUserNotificationCenterDelegat
 
     private var onOpenMainWindow: (() -> Void)?
     private var onOpenMonitorTab: (() -> Void)?
+    private var onOpenUpdatePopover: (() -> Void)?
+    private var onOpenProxyTab: (() -> Void)?
     private var onWillFocusAntigravity: (() -> Void)?
     private var darwinNotifyToken: Int32 = NOTIFY_TOKEN_INVALID
     private var hookEventDarwinToken: Int32 = NOTIFY_TOKEN_INVALID
     private var recentNotificationDates: [String: Date] = [:]
+    private let lastNotifiedPilotVersionKey = "pilot.lastNotifiedPilotUpdateVersion"
+    private let lastNotifiedAntigravityVersionKey = "pilot.lastNotifiedAntigravityUpdateVersion"
     nonisolated private static let externalFocusLock = NSLock()
     nonisolated(unsafe) private static var suppressReopenUntilEpoch: Double = 0
 
@@ -104,10 +108,14 @@ final class SystemNotificationService: NSObject, UNUserNotificationCenterDelegat
     func configure(
         onOpenMainWindow: @escaping () -> Void,
         onOpenMonitorTab: (() -> Void)? = nil,
+        onOpenUpdatePopover: (() -> Void)? = nil,
+        onOpenProxyTab: (() -> Void)? = nil,
         onWillFocusAntigravity: (() -> Void)? = nil
     ) {
         self.onOpenMainWindow = onOpenMainWindow
         self.onOpenMonitorTab = onOpenMonitorTab
+        self.onOpenUpdatePopover = onOpenUpdatePopover
+        self.onOpenProxyTab = onOpenProxyTab
         self.onWillFocusAntigravity = onWillFocusAntigravity
         if Self.isRunningInAppBundle {
             UNUserNotificationCenter.current().delegate = self
@@ -485,6 +493,105 @@ final class SystemNotificationService: NSObject, UNUserNotificationCenterDelegat
         )
     }
 
+    nonisolated static func shouldNotifyVersionUpdate(
+        version: String,
+        skippedVersion: String?,
+        lastNotifiedVersion: String?
+    ) -> Bool {
+        let trimmed = version.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return false }
+        if let skipped = skippedVersion?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !skipped.isEmpty,
+           skipped == trimmed {
+            return false
+        }
+        if let last = lastNotifiedVersion?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !last.isEmpty,
+           last == trimmed {
+            return false
+        }
+        return true
+    }
+
+    func postPilotUpdateAvailable(
+        version: String,
+        skippedVersion: String?,
+        lang: AppLanguage
+    ) {
+        let trimmed = version.trimmingCharacters(in: .whitespacesAndNewlines)
+        let lastNotified = UserDefaults.standard.string(forKey: lastNotifiedPilotVersionKey)
+        guard Self.shouldNotifyVersionUpdate(
+            version: trimmed,
+            skippedVersion: skippedVersion,
+            lastNotifiedVersion: lastNotified
+        ) else {
+            return
+        }
+        UserDefaults.standard.set(trimmed, forKey: lastNotifiedPilotVersionKey)
+
+        let subtitle = L10n.t(
+            zhHans: "发现 Pilot 新版本 v\(trimmed)",
+            zhHant: "發現 Pilot 新版本 v\(trimmed)",
+            en: "Pilot v\(trimmed) Available",
+            ru: "Доступна версия Pilot v\(trimmed)",
+            lang
+        )
+        let body = L10n.t(
+            zhHans: "点击打开软件更新窗口，查看更新日志并一键升级。",
+            zhHant: "點擊開啟軟體更新視窗，查看更新日誌並一鍵升級。",
+            en: "Click to open Software Update to view release notes and install.",
+            ru: "Нажмите, чтобы открыть окно обновления и установить новую версию.",
+            lang
+        )
+        postGenericNotification(
+            identifier: "pilot.app-update.\(trimmed)",
+            title: "Antigravity Pilot",
+            subtitle: subtitle,
+            body: body,
+            action: "openUpdatePopover"
+        )
+    }
+
+    func postAntigravityUpdateAvailable(
+        installedVersion: String,
+        newVersion: String,
+        skippedVersion: String?,
+        lang: AppLanguage
+    ) {
+        let trimmed = newVersion.trimmingCharacters(in: .whitespacesAndNewlines)
+        let lastNotified = UserDefaults.standard.string(forKey: lastNotifiedAntigravityVersionKey)
+        guard Self.shouldNotifyVersionUpdate(
+            version: trimmed,
+            skippedVersion: skippedVersion,
+            lastNotifiedVersion: lastNotified
+        ) else {
+            return
+        }
+        UserDefaults.standard.set(trimmed, forKey: lastNotifiedAntigravityVersionKey)
+
+        let subtitle = L10n.t(
+            zhHans: "发现 Antigravity 新版本 \(trimmed)",
+            zhHant: "發現 Antigravity 新版本 \(trimmed)",
+            en: "Antigravity \(trimmed) Available",
+            ru: "Доступен Antigravity \(trimmed)",
+            lang
+        )
+        let body = L10n.t(
+            zhHans: "当前 \(installedVersion) → \(trimmed)，点击前往代理概览一键更新并重建副本。",
+            zhHant: "目前 \(installedVersion) → \(trimmed)，點擊前往代理概覽一鍵更新並重建副本。",
+            en: "Current \(installedVersion) → \(trimmed). Click to update and rebuild runtime in Proxy Overview.",
+            ru: "Текущая \(installedVersion) → \(trimmed). Нажмите для обновления в обзоре прокси.",
+            lang
+        )
+        postGenericNotification(
+            identifier: "pilot.ag-update.\(trimmed)",
+            title: "Antigravity Pilot",
+            subtitle: subtitle,
+            body: body,
+            action: "openProxyTab"
+        )
+    }
+
     nonisolated func userNotificationCenter(
         _ center: UNUserNotificationCenter,
         willPresent notification: UNNotification,
@@ -509,6 +616,18 @@ final class SystemNotificationService: NSObject, UNUserNotificationCenterDelegat
             case "openMonitor":
                 if let onOpenMonitorTab = self.onOpenMonitorTab {
                     onOpenMonitorTab()
+                } else {
+                    self.onOpenMainWindow?()
+                }
+            case "openUpdatePopover":
+                if let onOpenUpdatePopover = self.onOpenUpdatePopover {
+                    onOpenUpdatePopover()
+                } else {
+                    self.onOpenMainWindow?()
+                }
+            case "openProxyTab":
+                if let onOpenProxyTab = self.onOpenProxyTab {
+                    onOpenProxyTab()
                 } else {
                     self.onOpenMainWindow?()
                 }

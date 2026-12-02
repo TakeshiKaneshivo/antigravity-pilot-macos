@@ -75,6 +75,10 @@ struct AppSupport {
         root.appendingPathComponent("last_known_tier.json")
     }
 
+    var lastKnownQuotaPoolsURL: URL {
+        root.appendingPathComponent("last_known_quota_pools.json")
+    }
+
     var hookEventsURL: URL {
         root.appendingPathComponent("hook_events.jsonl")
     }

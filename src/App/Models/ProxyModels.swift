@@ -29,6 +29,34 @@ enum ChartPalettePreset: String, Codable, Equatable, CaseIterable, Identifiable,
     }
 }
 
+enum MenuBarQuotaMonitorMode: String, Codable, Equatable, CaseIterable, Identifiable, Sendable {
+    case followActiveSession = "follow-active-session"
+    case tightestSelected = "tightest-selected"
+
+    var id: String { rawValue }
+
+    func displayName(in lang: AppLanguage) -> String {
+        switch self {
+        case .followActiveSession:
+            return L10n.t(
+                zhHans: "跟随当前会话",
+                zhHant: "跟隨目前工作階段",
+                en: "Follow active session",
+                ru: "По активной сессии",
+                lang
+            )
+        case .tightestSelected:
+            return L10n.t(
+                zhHans: "已选池中最低",
+                zhHant: "已選池中最低",
+                en: "Lowest in scope",
+                ru: "Минимум из выбранных",
+                lang
+            )
+        }
+    }
+}
+
 struct ProxyConfig: Codable, Equatable {
     static let defaultNoProxy = "localhost,127.0.0.1,::1,127.0.0.0/8,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,*.local,<local>"
 
@@ -43,6 +71,8 @@ struct ProxyConfig: Codable, Equatable {
     var showMenuBarRunningStatus: Bool
     var showMenuBarContextUsage: Bool
     var showMenuBarQuotaPercent: Bool
+    var menuBarQuotaMode: MenuBarQuotaMonitorMode
+    var excludedMenuBarQuotaKeys: [String]
     var appLanguage: AppLanguage
     var chartPalette: ChartPalettePreset
     var autoCheckUpdates: Bool
@@ -80,6 +110,32 @@ struct ProxyConfig: Codable, Equatable {
         }
     }
 
+    func isMenuBarQuotaKeyIncluded(_ key: String) -> Bool {
+        !excludedMenuBarQuotaKeys.contains(key)
+    }
+
+    mutating func setMenuBarQuotaKey(_ key: String, included: Bool) {
+        setMenuBarQuotaKeys([key], included: included)
+    }
+
+    mutating func setMenuBarQuotaKeys(_ keys: [String], included: Bool) {
+        var next = Set(excludedMenuBarQuotaKeys)
+        for key in keys {
+            let trimmed = key.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { continue }
+            if included {
+                next.remove(trimmed)
+            } else {
+                next.insert(trimmed)
+            }
+        }
+        excludedMenuBarQuotaKeys = next.sorted()
+    }
+
+    mutating func resetMenuBarQuotaScope() {
+        excludedMenuBarQuotaKeys = []
+    }
+
     static let defaultConfig = ProxyConfig(
         host: "127.0.0.1",
         hookPort: 7890,
@@ -92,6 +148,8 @@ struct ProxyConfig: Codable, Equatable {
         showMenuBarRunningStatus: true,
         showMenuBarContextUsage: true,
         showMenuBarQuotaPercent: true,
+        menuBarQuotaMode: .followActiveSession,
+        excludedMenuBarQuotaKeys: [],
         appLanguage: .system,
         chartPalette: .morandiClassic,
         autoCheckUpdates: true,
@@ -116,6 +174,8 @@ struct ProxyConfig: Codable, Equatable {
         showMenuBarRunningStatus: Bool = true,
         showMenuBarContextUsage: Bool = true,
         showMenuBarQuotaPercent: Bool = true,
+        menuBarQuotaMode: MenuBarQuotaMonitorMode = .followActiveSession,
+        excludedMenuBarQuotaKeys: [String] = [],
         appLanguage: AppLanguage = .system,
         chartPalette: ChartPalettePreset = .morandiClassic,
         autoCheckUpdates: Bool = true,
@@ -138,6 +198,8 @@ struct ProxyConfig: Codable, Equatable {
         self.showMenuBarRunningStatus = showMenuBarRunningStatus
         self.showMenuBarContextUsage = showMenuBarContextUsage
         self.showMenuBarQuotaPercent = showMenuBarQuotaPercent
+        self.menuBarQuotaMode = menuBarQuotaMode
+        self.excludedMenuBarQuotaKeys = Array(Set(excludedMenuBarQuotaKeys)).sorted()
         self.appLanguage = appLanguage
         self.chartPalette = chartPalette
         self.autoCheckUpdates = autoCheckUpdates
@@ -163,6 +225,8 @@ struct ProxyConfig: Codable, Equatable {
         case showMenuBarRunningStatus
         case showMenuBarContextUsage
         case showMenuBarQuotaPercent
+        case menuBarQuotaMode
+        case excludedMenuBarQuotaKeys
         case appLanguage
         case chartPalette
         case autoCheckUpdates
@@ -197,6 +261,9 @@ struct ProxyConfig: Codable, Equatable {
         showMenuBarContextUsage = try container.decodeIfPresent(Bool.self, forKey: .showMenuBarContextUsage) ?? legacyMetrics
         showMenuBarQuotaPercent = try container.decodeIfPresent(Bool.self, forKey: .showMenuBarQuotaPercent) ?? legacyMetrics
         showMenuBarMetrics = showMenuBarRunningStatus || showMenuBarContextUsage || showMenuBarQuotaPercent
+        menuBarQuotaMode = (try? container.decodeIfPresent(MenuBarQuotaMonitorMode.self, forKey: .menuBarQuotaMode)) ?? .followActiveSession
+        let rawExcluded = (try? container.decodeIfPresent([String].self, forKey: .excludedMenuBarQuotaKeys)) ?? []
+        excludedMenuBarQuotaKeys = Array(Set(rawExcluded)).sorted()
         appLanguage = try container.decodeIfPresent(AppLanguage.self, forKey: .appLanguage) ?? .system
         chartPalette = (try? container.decodeIfPresent(ChartPalettePreset.self, forKey: .chartPalette)) ?? .morandiClassic
         autoCheckUpdates = try container.decodeIfPresent(Bool.self, forKey: .autoCheckUpdates) ?? true
@@ -223,6 +290,8 @@ struct ProxyConfig: Codable, Equatable {
         try container.encode(showMenuBarRunningStatus, forKey: .showMenuBarRunningStatus)
         try container.encode(showMenuBarContextUsage, forKey: .showMenuBarContextUsage)
         try container.encode(showMenuBarQuotaPercent, forKey: .showMenuBarQuotaPercent)
+        try container.encode(menuBarQuotaMode, forKey: .menuBarQuotaMode)
+        try container.encode(excludedMenuBarQuotaKeys, forKey: .excludedMenuBarQuotaKeys)
         try container.encode(appLanguage, forKey: .appLanguage)
         try container.encode(chartPalette, forKey: .chartPalette)
         try container.encode(autoCheckUpdates, forKey: .autoCheckUpdates)

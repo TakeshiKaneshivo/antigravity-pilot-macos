@@ -116,35 +116,6 @@ struct MenuBarPopoverView: View {
                     lang
                 ))
             }
-            if let updateVer = updateStore.availableVersionBadgeText(skippedVersion: appModel.config.skippedUpdateVersion) {
-                Button {
-                    onClosePopover()
-                    onOpenUpdatePopover()
-                } label: {
-                    HStack(spacing: 4) {
-                        Image(systemName: "arrow.up.circle.fill")
-                            .font(.caption2)
-                        Text("v\(updateVer)")
-                            .font(.caption2.weight(.semibold))
-                            .fontDesign(.rounded)
-                            .monospacedDigit()
-                            .lineLimit(1)
-                    }
-                    .foregroundStyle(.blue)
-                    .padding(.horizontal, 7)
-                    .padding(.vertical, 3)
-                    .background(Capsule().fill(Color.blue.opacity(0.14)))
-                    .overlay(Capsule().strokeBorder(Color.blue.opacity(0.28), lineWidth: 0.75))
-                }
-                .buttonStyle(.plain)
-                .help(L10n.t(
-                    zhHans: "发现 Pilot 新版本 v\(updateVer)，点击查看更新",
-                    zhHant: "發現 Pilot 新版本 v\(updateVer)，點擊查看更新",
-                    en: "Pilot v\(updateVer) available — click to update",
-                    ru: "Доступна версия Pilot v\(updateVer) — нажмите для обновления",
-                    lang
-                ))
-            }
             Button {
                 appModel.checkProxyHealth()
                 monitorStore.refreshAll(forceHistory: true, forceLive: true)
@@ -160,34 +131,6 @@ struct MenuBarPopoverView: View {
     }
 
     private var antigravityNotice: (symbol: String, color: Color, text: String)? {
-        if case .available(_, let manifest, _, _) = antigravityUpdateStore.state,
-           manifest.version != appModel.config.skippedAntigravityVersion {
-            return (
-                "arrow.down.circle.fill",
-                .blue,
-                L10n.t(
-                    zhHans: "发现 Antigravity \(manifest.version) · 点击更新",
-                    zhHant: "發現 Antigravity \(manifest.version) · 點擊更新",
-                    en: "Antigravity \(manifest.version) available · Update",
-                    ru: "Доступен Antigravity \(manifest.version) · Обновить",
-                    lang
-                )
-            )
-        }
-        if antigravityUpdateStore.state.isBusy,
-           let manifest = antigravityUpdateStore.state.activeManifest {
-            return (
-                "arrow.triangle.2.circlepath",
-                .blue,
-                L10n.t(
-                    zhHans: "正在更新 Antigravity \(manifest.version)...",
-                    zhHant: "正在更新 Antigravity \(manifest.version)...",
-                    en: "Updating Antigravity \(manifest.version)...",
-                    ru: "Обновление Antigravity \(manifest.version)...",
-                    lang
-                )
-            )
-        }
         if appModel.runtimeStatusKind == .updateNeeded {
             switch appModel.hotUpdateStatus {
             case .pilotIconUpdated:

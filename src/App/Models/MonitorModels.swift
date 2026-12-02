@@ -326,6 +326,84 @@ struct QuotaPoolGroup: Identifiable, Equatable {
     }
 }
 
+struct StoredQuotaPoolDescriptor: Codable, Equatable, Identifiable {
+    var id: String { poolKey }
+    let poolKey: String
+    let title: String
+    let windowKinds: [QuotaWindowKind]
+
+    static func load(from url: URL) -> [StoredQuotaPoolDescriptor] {
+        guard let data = try? Data(contentsOf: url),
+              let decoded = try? JSONDecoder().decode([StoredQuotaPoolDescriptor].self, from: data) else {
+            return []
+        }
+        return decoded
+    }
+
+    static func save(_ descriptors: [StoredQuotaPoolDescriptor], to url: URL) {
+        try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        if let data = try? JSONEncoder().encode(descriptors) {
+            try? data.write(to: url, options: .atomic)
+        }
+    }
+}
+
+struct ResolvedMenuBarQuota: Equatable {
+    let poolKey: String
+    let poolTitle: String
+    let windowKind: QuotaWindowKind
+    let remainingFraction: Double
+    let resetTime: Date?
+    let matchedActiveSession: Bool
+
+    var remainingPercent: Int {
+        Int((min(max(remainingFraction, 0), 1) * 100).rounded())
+    }
+
+    func resetCountdownText(_ lang: AppLanguage) -> String {
+        QuotaCountdownFormatter.full(resetTime: resetTime, lang: lang)
+    }
+}
+
+extension QuotaPoolGroup {
+    static func canonicalPoolKey(title: String) -> String {
+        let low = title.lowercased()
+            .replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        if low.contains("argon") && !low.contains("gemini models") { return "gemini-argon" }
+        if low.contains("carbon") && !low.contains("gemini models") { return "gemini-carbon" }
+        if low.contains("claude") || low.contains("gpt") || low.contains("3p") { return "third-party-claude-gpt" }
+        if low.contains("gemini") { return "gemini" }
+        return "pool:\(low)"
+    }
+
+    var stablePoolKey: String {
+        Self.canonicalPoolKey(title: title)
+    }
+
+    static func scopeKey(poolKey: String, windowKind: QuotaWindowKind) -> String {
+        "\(poolKey)|\(windowKind.rawValue)"
+    }
+
+    var availableWindowKinds: [QuotaWindowKind] {
+        if buckets.isEmpty { return [.unknown] }
+        var seen = Set<QuotaWindowKind>()
+        var ordered: [QuotaWindowKind] = []
+        for b in buckets where seen.insert(b.windowKind).inserted {
+            ordered.append(b.windowKind)
+        }
+        return ordered.isEmpty ? [.unknown] : ordered
+    }
+
+    func toStoredDescriptor() -> StoredQuotaPoolDescriptor {
+        StoredQuotaPoolDescriptor(
+            poolKey: stablePoolKey,
+            title: title,
+            windowKinds: availableWindowKinds
+        )
+    }
+}
+
 struct SessionSummary: Identifiable, Equatable {
     let id: String
     let title: String

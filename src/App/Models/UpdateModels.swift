@@ -328,3 +328,58 @@ enum UpdateError: LocalizedError {
         }
     }
 }
+
+enum UpdateCheckPolicy {
+    static let pilotIntervalSeconds: TimeInterval = 6 * 3600
+    static let antigravityIntervalSeconds: TimeInterval = 6 * 3600
+    static let heartbeatIntervalSeconds: TimeInterval = 30 * 60
+    static let failureRetryIntervalSeconds: TimeInterval = 15 * 60
+    static let maxConsecutiveSilentRetries: Int = 3
+    static let wakeDelaySeconds: TimeInterval = 6.0
+    static let minAttemptSpacingSeconds: TimeInterval = 60.0
+
+    static func shouldRunSilentCheck(
+        now: Date = Date(),
+        lastSuccessAt: Date?,
+        lastAttemptAt: Date?,
+        lastAttemptFailed: Bool,
+        consecutiveFailures: Int,
+        successIntervalSeconds: TimeInterval,
+        retryIntervalSeconds: TimeInterval = failureRetryIntervalSeconds,
+        maxRetries: Int = maxConsecutiveSilentRetries,
+        forceRetryOnRecovery: Bool = false
+    ) -> Bool {
+        if let lastSuccessAt, now.timeIntervalSince(lastSuccessAt) < successIntervalSeconds {
+            return false
+        }
+        if lastAttemptFailed {
+            if forceRetryOnRecovery {
+                if let lastAttemptAt, now.timeIntervalSince(lastAttemptAt) < 15.0 {
+                    return false
+                }
+                return true
+            }
+            if consecutiveFailures < maxRetries {
+                if let lastAttemptAt {
+                    return now.timeIntervalSince(lastAttemptAt) >= retryIntervalSeconds
+                }
+                return true
+            }
+            if let lastAttemptAt {
+                return now.timeIntervalSince(lastAttemptAt) >= successIntervalSeconds
+            }
+            return false
+        }
+        if let lastAttemptAt, now.timeIntervalSince(lastAttemptAt) < minAttemptSpacingSeconds {
+            return false
+        }
+        return true
+    }
+
+    static func shouldScheduleRetry(
+        consecutiveFailures: Int,
+        maxRetries: Int = maxConsecutiveSilentRetries
+    ) -> Bool {
+        consecutiveFailures > 0 && consecutiveFailures <= maxRetries
+    }
+}

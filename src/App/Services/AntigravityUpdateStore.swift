@@ -6,17 +6,24 @@ final class AntigravityUpdateStore: ObservableObject {
     @Published var state: AntigravityUpdateState = .idle
     @Published var lastCheckedAt: Date?
     @Published var manualUpToDateEventCount: Int = 0
+    @Published var openPopoverRequestCount: Int = 0
+    var onUpdateAvailable: ((String, AntigravityUpdateManifest) -> Void)?
 
     let support: AppSupport
     private let lastCheckDefaultsKey = "pilot.lastAntigravityUpdateCheckTimestamp"
-    private let checkIntervalSeconds: TimeInterval = 6 * 3600
+    private let checkIntervalSeconds: TimeInterval = UpdateCheckPolicy.antigravityIntervalSeconds
 
     private var checkTask: Task<Void, Never>?
     private var updateTask: Task<Void, Never>?
+    private var retryTask: Task<Void, Never>?
     private var updateGeneration = 0
     private weak var activeAppModel: AppModel?
     private var periodicTimer: Timer?
     private var cachedAvailableState: AntigravityUpdateState?
+    private var lastAttemptAt: Date?
+    private var lastAttemptFailed = false
+    private var consecutiveSilentFailures = 0
+    private var configProvider: (@MainActor () -> ProxyConfig)?
 
     init(support: AppSupport = AppSupport()) {
         self.support = support
@@ -38,6 +45,7 @@ final class AntigravityUpdateStore: ObservableObject {
     }
 
     func startAutoCheckSchedule(configProvider: @escaping @MainActor () -> ProxyConfig) {
+        self.configProvider = configProvider
         let updatesDir = support.antigravityUpdatesDirectory
         Task.detached(priority: .utility) {
             AntigravityUpdateService.cleanupStaleFiles(in: updatesDir)
@@ -47,26 +55,39 @@ final class AntigravityUpdateStore: ObservableObject {
             try? await Task.sleep(nanoseconds: 5_000_000_000)
             guard let self else { return }
             let cfg = configProvider()
-            if cfg.autoCheckUpdates && self.isCheckDue() {
-                self.checkForUpdates(config: cfg, userInitiated: false)
-            }
+            self.checkIfDue(config: cfg)
         }
 
         periodicTimer?.invalidate()
-        periodicTimer = Timer.scheduledTimer(withTimeInterval: checkIntervalSeconds, repeats: true) { [weak self] _ in
+        periodicTimer = Timer.scheduledTimer(
+            withTimeInterval: UpdateCheckPolicy.heartbeatIntervalSeconds,
+            repeats: true
+        ) { [weak self] _ in
             Task { @MainActor [weak self] in
                 guard let self else { return }
                 let cfg = configProvider()
-                if cfg.autoCheckUpdates && !self.state.isBusy {
-                    self.checkForUpdates(config: cfg, userInitiated: false)
-                }
+                self.checkIfDue(config: cfg)
             }
         }
     }
 
-    private func isCheckDue() -> Bool {
-        guard let lastCheckedAt else { return true }
-        return Date().timeIntervalSince(lastCheckedAt) >= checkIntervalSeconds
+    func checkIfDue(config: ProxyConfig, forceRetryIfFailed: Bool = false) {
+        guard config.autoCheckUpdates, !state.isBusy else { return }
+        guard UpdateCheckPolicy.shouldRunSilentCheck(
+            lastSuccessAt: lastCheckedAt,
+            lastAttemptAt: lastAttemptAt,
+            lastAttemptFailed: lastAttemptFailed,
+            consecutiveFailures: consecutiveSilentFailures,
+            successIntervalSeconds: checkIntervalSeconds,
+            forceRetryOnRecovery: forceRetryIfFailed
+        ) else {
+            return
+        }
+        checkForUpdates(config: config, userInitiated: false)
+    }
+
+    func requestOpenUpdatePopover() {
+        openPopoverRequestCount += 1
     }
 
     func checkForUpdates(config: ProxyConfig, userInitiated: Bool) {
@@ -79,7 +100,10 @@ final class AntigravityUpdateStore: ObservableObject {
             break
         }
 
+        retryTask?.cancel()
+        retryTask = nil
         checkTask?.cancel()
+        lastAttemptAt = Date()
         if userInitiated {
             state = .checking
         }
@@ -118,6 +142,8 @@ final class AntigravityUpdateStore: ObservableObject {
 
                 let now = Date()
                 self.lastCheckedAt = now
+                self.lastAttemptFailed = false
+                self.consecutiveSilentFailures = 0
                 UserDefaults.standard.set(now.timeIntervalSince1970, forKey: self.lastCheckDefaultsKey)
 
                 switch result {
@@ -137,6 +163,9 @@ final class AntigravityUpdateStore: ObservableObject {
                         )
                         self.cachedAvailableState = nextState
                         self.state = nextState
+                        if !userInitiated {
+                            self.onUpdateAvailable?(installedVersion, manifest)
+                        }
                     } else {
                         self.cachedAvailableState = nil
                         self.state = .upToDate(installedVersion: installedVersion, checkedAt: now, route: route)
@@ -156,12 +185,30 @@ final class AntigravityUpdateStore: ObservableObject {
                     self.state = self.cachedAvailableState ?? .idle
                 }
             } catch {
+                self.lastAttemptFailed = true
                 if userInitiated {
                     self.state = .failed(message: error.localizedDescription, canRetry: true)
-                } else if case .checking = self.state {
-                    self.state = self.cachedAvailableState ?? .idle
+                } else {
+                    if case .checking = self.state {
+                        self.state = self.cachedAvailableState ?? .idle
+                    }
+                    self.consecutiveSilentFailures += 1
+                    if UpdateCheckPolicy.shouldScheduleRetry(consecutiveFailures: self.consecutiveSilentFailures) {
+                        self.scheduleSilentRetry(fallbackConfig: config)
+                    }
                 }
             }
+        }
+    }
+
+    private func scheduleSilentRetry(fallbackConfig: ProxyConfig) {
+        retryTask?.cancel()
+        retryTask = Task { [weak self] in
+            let delayNs = UInt64(UpdateCheckPolicy.failureRetryIntervalSeconds * 1_000_000_000)
+            try? await Task.sleep(nanoseconds: delayNs)
+            guard !Task.isCancelled, let self else { return }
+            let cfg = self.configProvider?() ?? fallbackConfig
+            self.checkIfDue(config: cfg)
         }
     }
 
