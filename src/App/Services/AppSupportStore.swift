@@ -87,6 +87,14 @@ struct AppSupport {
         root.appendingPathComponent("quota_notification_state.json")
     }
 
+    var cleanupJournalURL: URL {
+        root.appendingPathComponent("cleanup_journal.json")
+    }
+
+    var proactiveAlertStateURL: URL {
+        root.appendingPathComponent("proactive_alert_state.json")
+    }
+
     var updatesDirectory: URL {
         root.appendingPathComponent("Updates", isDirectory: true)
     }

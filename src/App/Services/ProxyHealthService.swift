@@ -2,10 +2,18 @@ import Darwin
 import Foundation
 
 enum ProxyHealthService {
-    static func probe(config: ProxyConfig, includeInternetCheck: Bool = true) async -> ProxyHealthReport {
-        let host = config.normalizedHost
-        let hookPort = config.hookPort
-        let envPort = config.envPort
+    static func probe(
+        config: ProxyConfig,
+        username: String? = nil,
+        password: String? = nil,
+        hostOverride: String? = nil,
+        hookPortOverride: Int? = nil,
+        envPortOverride: Int? = nil,
+        includeInternetCheck: Bool = true
+    ) async -> ProxyHealthReport {
+        let host = ProxyConfig.normalizeHost(hostOverride ?? config.normalizedHost)
+        let hookPort = hookPortOverride ?? config.hookPort
+        let envPort = envPortOverride ?? config.envPort
         let language = config.appLanguage
 
         return await withCheckedContinuation { continuation in
@@ -14,6 +22,8 @@ enum ProxyHealthService {
                     host: host,
                     hookPort: hookPort,
                     envPort: envPort,
+                    username: username,
+                    password: password,
                     includeInternetCheck: includeInternetCheck,
                     language: language
                 )
@@ -26,6 +36,8 @@ enum ProxyHealthService {
         host rawHost: String,
         hookPort: Int,
         envPort: Int,
+        username: String? = nil,
+        password: String? = nil,
         includeInternetCheck: Bool = true,
         targetHost: String = "www.google.com",
         targetPort: UInt16 = 80,
@@ -79,8 +91,13 @@ enum ProxyHealthService {
 
         setSocketTimeouts(fd: fd, timeoutMs: 2500)
 
-        // Stage 2: SOCKS5 greeting (VER=5, NMETHODS=1, METHOD=0 no-auth)
-        let greeting: [UInt8] = [0x05, 0x01, 0x00]
+        let trimmedUsername = username?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let authUsername: String? = trimmedUsername.isEmpty ? nil : trimmedUsername
+
+        // Stage 2: SOCKS5 greeting
+        // With credentials: VER=5, NMETHODS=2, METHODS=[0x00 no-auth, 0x02 user/pass]
+        // Without credentials: VER=5, NMETHODS=1, METHOD=[0x00 no-auth]
+        let greeting: [UInt8] = authUsername != nil ? [0x05, 0x02, 0x00, 0x02] : [0x05, 0x01, 0x00]
         guard sendAll(fd: fd, bytes: greeting) else {
             return ProxyHealthReport(
                 tcpReachable: true,
@@ -150,7 +167,69 @@ enum ProxyHealthService {
             )
         }
 
-        if helloReply[1] != 0x00 {
+        if helloReply[1] == 0x02, let authUsername {
+            let userBytes = Array(authUsername.utf8)
+            let passBytes = Array((password ?? "").utf8)
+            guard !userBytes.isEmpty, userBytes.count <= 255, passBytes.count <= 255 else {
+                return ProxyHealthReport(
+                    tcpReachable: true,
+                    socks5HandshakeOK: false,
+                    envPortReachable: envReachable ?? true,
+                    internetReachable: nil,
+                    latencyMs: nil,
+                    level: .degraded,
+                    summaryTitle: L10n.t(
+                        zhHans: "认证失败",
+                        zhHant: "驗證失敗",
+                        en: "Auth Failed",
+                        ru: "Ошибка авторизации",
+                        language
+                    ),
+                    detailMessage: L10n.t(
+                        zhHans: "SOCKS5 用户名或密码超出长度限制（最多 255 字节）。",
+                        zhHant: "SOCKS5 使用者名稱或密碼超出長度限制（最多 255 位元組）。",
+                        en: "SOCKS5 username or password exceeds RFC 1929 limit (255 bytes max).",
+                        ru: "Имя пользователя или пароль SOCKS5 превышает лимит RFC 1929 (255 байт).",
+                        language
+                    ),
+                    checkedAt: now
+                )
+            }
+
+            var authReq: [UInt8] = [0x01, UInt8(userBytes.count)]
+            authReq.append(contentsOf: userBytes)
+            authReq.append(UInt8(passBytes.count))
+            authReq.append(contentsOf: passBytes)
+
+            guard sendAll(fd: fd, bytes: authReq),
+                  let authReply = recvExact(fd: fd, count: 2),
+                  authReply[0] == 0x01,
+                  authReply[1] == 0x00 else {
+                return ProxyHealthReport(
+                    tcpReachable: true,
+                    socks5HandshakeOK: false,
+                    envPortReachable: envReachable ?? true,
+                    internetReachable: nil,
+                    latencyMs: nil,
+                    level: .degraded,
+                    summaryTitle: L10n.t(
+                        zhHans: "认证失败",
+                        zhHant: "驗證失敗",
+                        en: "Auth Failed",
+                        ru: "Ошибка авторизации",
+                        language
+                    ),
+                    detailMessage: L10n.t(
+                        zhHans: "代理端口 \(host):\(hookPort) SOCKS5 用户名或密码认证失败。",
+                        zhHant: "代理連接埠 \(host):\(hookPort) SOCKS5 使用者名稱或密碼驗證失敗。",
+                        en: "SOCKS5 username/password authentication failed on \(host):\(hookPort).",
+                        ru: "Ошибка аутентификации SOCKS5 (логин/пароль) на \(host):\(hookPort).",
+                        language
+                    ),
+                    checkedAt: now
+                )
+            }
+        } else if helloReply[1] != 0x00 {
             return ProxyHealthReport(
                 tcpReachable: true,
                 socks5HandshakeOK: false,

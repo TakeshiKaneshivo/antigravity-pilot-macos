@@ -1,3 +1,4 @@
+import Darwin
 import AppKit
 import CryptoKit
 import Foundation
@@ -470,6 +471,22 @@ enum HotUpdateCheckResult: Equatable, Sendable {
     }
 }
 
+extension ProxyConfig {
+    func effectiveProxyEndpoint(
+        systemSnapshot: SystemProxySnapshot?
+    ) -> (host: String, hookPort: Int, envScheme: String, envPort: Int, usedSystemProxy: Bool) {
+        if let resolved = systemSnapshot?.resolved {
+            return effectiveProxyEndpoint(
+                systemHost: resolved.host,
+                systemHookPort: resolved.hookPort,
+                systemEnvScheme: resolved.envScheme,
+                systemEnvPort: resolved.envPort
+            )
+        }
+        return effectiveProxyEndpoint()
+    }
+}
+
 final class RuntimeBuilder {
     private let config: ProxyConfig
     private let support: AppSupport
@@ -864,9 +881,64 @@ final class RuntimeBuilder {
         return url.path
     }
 
-    static func writeExternalProxyEnv(config: ProxyConfig, support: AppSupport) throws {
+    static func resolveRuntimeProxyTarget(
+        config: ProxyConfig,
+        systemSnapshot: SystemProxySnapshot? = nil,
+        passwordOverride: String? = nil
+    ) -> (
+        endpoint: (host: String, hookPort: Int, envScheme: String, envPort: Int, usedSystemProxy: Bool),
+        hookProxyURL: String,
+        envProxyURL: String,
+        username: String?,
+        password: String?,
+        hasCredentials: Bool
+    ) {
+        let snapshot: SystemProxySnapshot? = (config.proxyMode == .followSystem)
+            ? (systemSnapshot ?? SystemProxyReader.readCurrent())
+            : systemSnapshot
+        let endpoint = config.effectiveProxyEndpoint(systemSnapshot: snapshot)
+
+        let trimmedUsername = config.socksUsername.trimmingCharacters(in: .whitespacesAndNewlines)
+        let activeUsername: String?
+        let activePassword: String?
+        if config.proxyMode == .manual, !trimmedUsername.isEmpty {
+            activeUsername = trimmedUsername
+            activePassword = passwordOverride ?? ProxyCredentialStore.loadPassword(forProfileId: config.activeProfileId)
+        } else {
+            activeUsername = nil
+            activePassword = nil
+        }
+
+        let hookURL = ProxyConfig.buildHookProxyURL(
+            host: endpoint.host,
+            hookPort: endpoint.hookPort,
+            username: activeUsername,
+            password: activePassword
+        )
+        let envURL = ProxyConfig.buildEnvProxyURL(
+            host: endpoint.host,
+            envScheme: endpoint.envScheme,
+            envPort: endpoint.envPort
+        )
+        let hasCredentials = activeUsername != nil
+        return (endpoint, hookURL, envURL, activeUsername, activePassword, hasCredentials)
+    }
+
+    static func writeExternalProxyEnv(
+        config: ProxyConfig,
+        support: AppSupport,
+        systemSnapshot: SystemProxySnapshot? = nil,
+        passwordOverride: String? = nil
+    ) throws {
         try support.ensureRoot()
-        try writeProxyEnv(config: config, to: support.externalProxyEnvURL, sourceVersion: nil, sourceBuild: nil)
+        try writeProxyEnv(
+            config: config,
+            to: support.externalProxyEnvURL,
+            sourceVersion: nil,
+            sourceBuild: nil,
+            systemSnapshot: systemSnapshot,
+            passwordOverride: passwordOverride
+        )
     }
 
     static func writeProxyEnv(
@@ -879,20 +951,27 @@ final class RuntimeBuilder {
         launcherSourceSHA256: String? = nil,
         dylibSourceSHA256: String? = nil,
         signingIdentitySHA1: String? = nil,
-        pilotAppPath: String? = RuntimeBuilder.currentPilotAppPath()
+        pilotAppPath: String? = RuntimeBuilder.currentPilotAppPath(),
+        systemSnapshot: SystemProxySnapshot? = nil,
+        passwordOverride: String? = nil
     ) throws {
+        let resolved = resolveRuntimeProxyTarget(
+            config: config,
+            systemSnapshot: systemSnapshot,
+            passwordOverride: passwordOverride
+        )
         let noProxy = config.effectiveNoProxy
         var lines = [
-            "AG_PROXY=\(config.hookProxyURL)",
+            "AG_PROXY=\(resolved.hookProxyURL)",
             "AG_PROXY_LOG=0",
             "AG_PROXY_TIMEOUT_MS=15000",
             "AG_APP_LANG=\(config.appLanguage.resolved.rawValue)",
-            "HTTP_PROXY=\(config.envProxyURL)",
-            "HTTPS_PROXY=\(config.envProxyURL)",
-            "ALL_PROXY=\(config.envProxyURL)",
-            "http_proxy=\(config.envProxyURL)",
-            "https_proxy=\(config.envProxyURL)",
-            "all_proxy=\(config.envProxyURL)",
+            "HTTP_PROXY=\(resolved.envProxyURL)",
+            "HTTPS_PROXY=\(resolved.envProxyURL)",
+            "ALL_PROXY=\(resolved.envProxyURL)",
+            "http_proxy=\(resolved.envProxyURL)",
+            "https_proxy=\(resolved.envProxyURL)",
+            "all_proxy=\(resolved.envProxyURL)",
             "NO_PROXY=\(noProxy)",
             "no_proxy=\(noProxy)",
             "NODE_USE_ENV_PROXY=1"
@@ -922,7 +1001,36 @@ final class RuntimeBuilder {
             lines.append("AG_SIGNING_IDENTITY_SHA1=\(signingIdentitySHA1)")
         }
         let contents = lines.joined(separator: "\n") + "\n"
-        try contents.write(to: url, atomically: true, encoding: .utf8)
+        try writeEnvContents(contents, to: url, restrictPermissions: resolved.hasCredentials)
+    }
+
+    private static func writeEnvContents(_ contents: String, to url: URL, restrictPermissions: Bool) throws {
+        if !restrictPermissions {
+            try contents.write(to: url, atomically: true, encoding: .utf8)
+            return
+        }
+
+        let fm = FileManager.default
+        let parent = url.deletingLastPathComponent()
+        try fm.createDirectory(at: parent, withIntermediateDirectories: true)
+        let tempURL = parent.appendingPathComponent(".\(url.lastPathComponent).tmp.\(UUID().uuidString)")
+        defer { try? fm.removeItem(at: tempURL) }
+
+        guard let data = contents.data(using: .utf8) else {
+            throw BuilderError.commandFailed("Failed to UTF-8 encode proxy.env")
+        }
+        let created = fm.createFile(
+            atPath: tempURL.path,
+            contents: data,
+            attributes: [.posixPermissions: 0o600]
+        )
+        guard created else {
+            throw BuilderError.commandFailed("Failed to create temporary proxy.env at \(tempURL.path)")
+        }
+        try fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: tempURL.path)
+        if Darwin.rename(tempURL.path, url.path) != 0 {
+            throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
+        }
     }
 
     private func prepareIcon(resources: BuilderResources, appResources: URL) throws -> RuntimeIcon {
@@ -1999,10 +2107,15 @@ final class AppModel: ObservableObject {
 
     func savePreferencesOnly() {
         do {
-            try support.saveConfig(config)
-            if (try? validate(config)) != nil,
+            var syncedConfig = config
+            syncedConfig.syncActiveProfileFromTopLevelFields()
+            if syncedConfig != config {
+                config = syncedConfig
+            }
+            try support.saveConfig(syncedConfig)
+            if (try? validate(syncedConfig)) != nil,
                FileManager.default.fileExists(atPath: support.externalProxyEnvURL.path) {
-                try? RuntimeBuilder.writeExternalProxyEnv(config: config, support: support)
+                try? RuntimeBuilder.writeExternalProxyEnv(config: syncedConfig, support: support)
             }
             refreshRuntimeStatus()
         } catch {
@@ -2041,7 +2154,18 @@ final class AppModel: ObservableObject {
         healthReport = .checking(lang: cfg.appLanguage)
 
         Task { [weak self] in
-            let report = await ProxyHealthService.probe(config: cfg, includeInternetCheck: true)
+            let resolved = await Task.detached(priority: .utility) {
+                RuntimeBuilder.resolveRuntimeProxyTarget(config: cfg)
+            }.value
+            let report = await ProxyHealthService.probe(
+                config: cfg,
+                username: resolved.username,
+                password: resolved.password,
+                hostOverride: resolved.endpoint.host,
+                hookPortOverride: resolved.endpoint.hookPort,
+                envPortOverride: resolved.endpoint.envPort,
+                includeInternetCheck: true
+            )
             await MainActor.run {
                 guard let self, self.probeGeneration == generation else { return }
                 self.healthReport = report
@@ -2063,11 +2187,27 @@ final class AppModel: ObservableObject {
         status = L10n.t("检查代理端口...", "Checking proxy ports...", lang)
 
         do {
-            try validate(config)
-            let currentConfig = config
+            var mutableConfig = config
+            mutableConfig.syncActiveProfileFromTopLevelFields()
+            if mutableConfig != config {
+                config = mutableConfig
+            }
+            let currentConfig = mutableConfig
+            try validate(currentConfig)
             let currentSupport = support
+            let resolved = await Task.detached(priority: .utility) {
+                RuntimeBuilder.resolveRuntimeProxyTarget(config: currentConfig)
+            }.value
 
-            let report = await ProxyHealthService.probe(config: currentConfig, includeInternetCheck: true)
+            let report = await ProxyHealthService.probe(
+                config: currentConfig,
+                username: resolved.username,
+                password: resolved.password,
+                hostOverride: resolved.endpoint.host,
+                hookPortOverride: resolved.endpoint.hookPort,
+                envPortOverride: resolved.endpoint.envPort,
+                includeInternetCheck: true
+            )
             healthReport = report
             guard report.tcpReachable && report.socks5HandshakeOK else {
                 throw BuilderError.invalidPort(report.detailMessage)
@@ -2181,7 +2321,8 @@ final class AppModel: ObservableObject {
 
     private func validate(_ config: ProxyConfig) throws {
         let lang = config.appLanguage
-        let normalizedHost = config.normalizedHost
+        let endpoint = RuntimeBuilder.resolveRuntimeProxyTarget(config: config).endpoint
+        let normalizedHost = ProxyConfig.normalizeHost(endpoint.host)
         guard !normalizedHost.isEmpty else {
             throw BuilderError.invalidPort(L10n.t("代理 host 不能为空。", "Proxy host cannot be empty.", lang))
         }
@@ -2192,13 +2333,13 @@ final class AppModel: ObservableObject {
                 lang
             ))
         }
-        guard (1...65535).contains(config.hookPort) else {
+        guard (1...65535).contains(endpoint.hookPort) else {
             throw BuilderError.invalidPort(L10n.t("SOCKS5 端口必须在 1 到 65535 之间。", "SOCKS5 port must be between 1 and 65535.", lang))
         }
-        guard (1...65535).contains(config.envPort) else {
+        guard (1...65535).contains(endpoint.envPort) else {
             throw BuilderError.invalidPort(L10n.t("环境变量代理端口必须在 1 到 65535 之间。", "ENV proxy port must be between 1 and 65535.", lang))
         }
-        guard ["http", "socks5"].contains(config.envScheme) else {
+        guard ["http", "socks5"].contains(endpoint.envScheme) else {
             throw BuilderError.invalidPort(L10n.t("环境变量代理协议只能是 http 或 socks5。", "ENV proxy scheme must be http or socks5.", lang))
         }
     }
