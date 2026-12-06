@@ -1098,7 +1098,13 @@ struct UsageHeatmapView: View {
                                 .foregroundStyle(.secondary)
                                 .lineLimit(1)
                         } else {
-                            Text(L10n.t("24 小时活跃分布", "Hourly activity", lang))
+                            Text(L10n.t(
+                                zhHans: "24 小时活跃分布",
+                                zhHant: "24 小時活躍分佈",
+                                en: "Hourly activity",
+                                ru: "Активность по часам",
+                                lang
+                            ))
                                 .font(.caption2)
                                 .foregroundStyle(.tertiary)
                                 .lineLimit(1)
