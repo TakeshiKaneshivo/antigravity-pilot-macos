@@ -271,8 +271,8 @@ struct ProxyConfig: Codable, Equatable {
         signingMode: .adHoc,
         privacyMaskEnabled: false,
         notifyOnLowQuota: true,
-        notifyOnHighContext: true,
-        proxyMode: .manual,
+        notifyOnHighContext: false,
+        proxyMode: .followSystem,
         profiles: [],
         activeProfileId: "default",
         socksUsername: ""
@@ -305,8 +305,8 @@ struct ProxyConfig: Codable, Equatable {
         signingMode: RuntimeSigningMode = .adHoc,
         privacyMaskEnabled: Bool = false,
         notifyOnLowQuota: Bool = true,
-        notifyOnHighContext: Bool = true,
-        proxyMode: ProxyMode = .manual,
+        notifyOnHighContext: Bool = false,
+        proxyMode: ProxyMode = .followSystem,
         profiles: [ProxyProfile] = [],
         activeProfileId: String = "default",
         socksUsername: String = ""
@@ -427,8 +427,8 @@ struct ProxyConfig: Codable, Equatable {
         signingMode = (try? container.decodeIfPresent(RuntimeSigningMode.self, forKey: .signingMode)) ?? .adHoc
         privacyMaskEnabled = try container.decodeIfPresent(Bool.self, forKey: .privacyMaskEnabled) ?? false
         notifyOnLowQuota = try container.decodeIfPresent(Bool.self, forKey: .notifyOnLowQuota) ?? true
-        notifyOnHighContext = try container.decodeIfPresent(Bool.self, forKey: .notifyOnHighContext) ?? true
-        proxyMode = (try? container.decodeIfPresent(ProxyMode.self, forKey: .proxyMode)) ?? .manual
+        notifyOnHighContext = try container.decodeIfPresent(Bool.self, forKey: .notifyOnHighContext) ?? false
+        proxyMode = (try? container.decodeIfPresent(ProxyMode.self, forKey: .proxyMode)) ?? .followSystem
         socksUsername = try container.decodeIfPresent(String.self, forKey: .socksUsername) ?? ""
         let decodedProfiles = (try? container.decodeIfPresent([ProxyProfile].self, forKey: .profiles)) ?? []
         let decodedActiveId = (try? container.decodeIfPresent(String.self, forKey: .activeProfileId)) ?? "default"

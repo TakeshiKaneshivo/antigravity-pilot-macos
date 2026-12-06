@@ -309,29 +309,42 @@ final class BuilderAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegat
         }
         guard !result.events.isEmpty else { return }
         let config = appModel.config
-        let sessionById = Dictionary(uniqueKeysWithValues: monitorStore.sessions.map { ($0.id.lowercased(), $0) })
+        let sessionById = Dictionary(
+            monitorStore.sessions.map { ($0.id.lowercased(), $0) },
+            uniquingKeysWith: { first, _ in first }
+        )
+        var cachedLocalMetadata: [String: LocalSessionMetadata]?
+        let resolveLocalMetadata: () -> [String: LocalSessionMetadata] = {
+            if let cachedLocalMetadata {
+                return cachedLocalMetadata
+            }
+            let loaded = LocalSessionIndexReader.loadMetadata()
+            cachedLocalMetadata = loaded
+            return loaded
+        }
 
         for ev in result.events {
             let matchedSession = ev.conversationId.isEmpty ? nil : sessionById[ev.conversationId.lowercased()]
             let title = matchedSession?.title ?? ev.summary
             let ws = matchedSession?.workspaceName ?? ev.workspaceName
             switch ev.kind {
-            case .taskCompleted:
+            case .taskCompleted, .taskErrored:
+                let metadata = (matchedSession == nil && !ev.conversationId.isEmpty)
+                    ? resolveLocalMetadata()
+                    : [:]
+                if PilotHookProcessor.shouldSuppressTaskNotification(
+                    conversationId: ev.conversationId,
+                    sessions: monitorStore.sessions,
+                    localMetadata: metadata
+                ) {
+                    continue
+                }
                 notificationService.postTaskFinished(
                     conversationId: ev.conversationId,
                     title: title,
                     workspaceName: ws,
-                    isError: false,
-                    errorDetail: nil,
-                    config: config
-                )
-            case .taskErrored:
-                notificationService.postTaskFinished(
-                    conversationId: ev.conversationId,
-                    title: title,
-                    workspaceName: ws,
-                    isError: true,
-                    errorDetail: ev.errorDetail,
+                    isError: ev.kind == .taskErrored,
+                    errorDetail: ev.kind == .taskErrored ? ev.errorDetail : nil,
                     config: config
                 )
             case .approvalNeeded:
@@ -3567,6 +3580,7 @@ enum SmokeTestRunner {
         // 55. ProxyConfig v0.2.2 decoding, ProxyProfile switching, redactedHookProxyURL, cliProxyExportCommand
         let v022JSON = Data("{\"host\":\"127.0.0.1\",\"hookPort\":7890,\"envScheme\":\"http\",\"envPort\":7890}".utf8)
         let decodedV022 = try? JSONDecoder().decode(ProxyConfig.self, from: v022JSON)
+        let initDefaultCfg = ProxyConfig(host: "127.0.0.1", hookPort: 7890, envScheme: "http", envPort: 7890)
         var profCfg = ProxyConfig.defaultConfig
         profCfg.profiles.append(
             ProxyProfile(
@@ -3584,10 +3598,14 @@ enum SmokeTestRunner {
         let cliSnippet = profCfg.cliProxyExportCommand()
         let redactedURL = profCfg.redactedHookProxyURL
         check(
-            decodedV022?.privacyMaskEnabled == false
+            ProxyConfig.defaultConfig.notifyOnHighContext == false
+                && ProxyConfig.defaultConfig.proxyMode == .followSystem
+                && initDefaultCfg.notifyOnHighContext == false
+                && initDefaultCfg.proxyMode == .followSystem
+                && decodedV022?.privacyMaskEnabled == false
                 && decodedV022?.notifyOnLowQuota == true
-                && decodedV022?.notifyOnHighContext == true
-                && decodedV022?.proxyMode == .manual
+                && decodedV022?.notifyOnHighContext == false
+                && decodedV022?.proxyMode == .followSystem
                 && decodedV022?.profiles.count == 1
                 && decodedV022?.activeProfileId == "default"
                 && profCfg.host == "10.0.0.2"
@@ -3597,7 +3615,7 @@ enum SmokeTestRunner {
                 && redactedURL == "socks5://alice:***@10.0.0.2:1080"
                 && cliSnippet.contains("ALL_PROXY='socks5://alice:<PASSWORD>@10.0.0.2:1080'")
                 && !cliSnippet.contains("super-secret"),
-            "ProxyConfig decodes v0.2.2 JSON safely, switches ProxyProfile, redacts hook URL, and builds safe cliProxyExportCommand"
+            "ProxyConfig defaults proxyMode=.followSystem / notifyOnHighContext=false, decodes v0.2.2 JSON, switches ProxyProfile, and builds safe cliProxyExportCommand"
         )
 
         // 56. SystemProxyReader.detectShellProxyConflicts on temp ~/.zshrc fixture
@@ -3621,6 +3639,139 @@ enum SmokeTestRunner {
                 && conflicts[1].lineNumber == 4
                 && conflicts[1].variableName == "https_proxy",
             "SystemProxyReader.detectShellProxyConflicts detects active shell proxy exports and skips comments"
+        )
+
+        // 57. PilotHookProcessor.parseHookStdin ignores subagent/swarm-worker Stop payloads
+        let subagentPayloads: [String] = [
+            "{\"conversationId\":\"sub-1\",\"isSubagent\":true,\"terminationReason\":\"NO_TOOL_CALL\",\"fullyIdle\":true}",
+            "{\"conversationId\":\"sub-2\",\"is_subagent\":true,\"terminationReason\":\"NO_TOOL_CALL\",\"fullyIdle\":true}",
+            "{\"conversationId\":\"sub-3\",\"parentConversationId\":\"root-1\",\"terminationReason\":\"NO_TOOL_CALL\",\"fullyIdle\":true}",
+            "{\"conversationId\":\"sub-4\",\"parent_conversation_id\":\"root-1\",\"terminationReason\":\"ERROR\",\"error\":\"boom\",\"fullyIdle\":true}",
+            "{\"conversationId\":\"sub-5\",\"nestingDepth\":1,\"terminationReason\":\"NO_TOOL_CALL\",\"fullyIdle\":true}",
+            "{\"conversationId\":\"sub-6\",\"nesting_depth\":2,\"terminationReason\":\"NO_TOOL_CALL\",\"fullyIdle\":true}",
+            "{\"conversationId\":\"sub-7\",\"agentRole\":\"verifier\",\"terminationReason\":\"NO_TOOL_CALL\",\"fullyIdle\":true}",
+            "{\"conversationId\":\"sub-8\",\"agent_role\":\"worker\",\"terminationReason\":\"NO_TOOL_CALL\",\"fullyIdle\":true}",
+            "{\"conversationId\":\"sub-9\",\"swarmMember\":\"worker-a\",\"terminationReason\":\"NO_TOOL_CALL\",\"fullyIdle\":true}",
+            "{\"conversationId\":\"sub-10\",\"swarm_member\":\"worker-b\",\"terminationReason\":\"NO_TOOL_CALL\",\"fullyIdle\":true}",
+            "{\"conversationId\":\"sub-11\",\"workerName\":\"helper-1\",\"terminationReason\":\"NO_TOOL_CALL\",\"fullyIdle\":true}",
+            "{\"conversationId\":\"sub-12\",\"worker_name\":\"helper-2\",\"terminationReason\":\"NO_TOOL_CALL\",\"fullyIdle\":true}"
+        ]
+        let allSubagentStopsIgnored = subagentPayloads.allSatisfy { raw in
+            let parsed = PilotHookProcessor.parseHookStdin(Data(raw.utf8), mode: .stop)
+            return parsed.event == nil && parsed.stdoutJSON == "{}"
+        }
+        let selfParentStop = PilotHookProcessor.parseHookStdin(
+            Data("{\"conversationId\":\"root-1\",\"parentConversationId\":\"root-1\",\"nestingDepth\":0,\"agentRole\":\" \",\"terminationReason\":\"NO_TOOL_CALL\",\"fullyIdle\":true}".utf8),
+            mode: .stop
+        )
+        check(
+            allSubagentStopsIgnored && selfParentStop.event?.kind == .taskCompleted,
+            "PilotHookProcessor.parseHookStdin ignores subagent/swarm-worker Stop payloads while allowing root sessions"
+        )
+
+        // 58. PilotHookProcessor.shouldSuppressTaskNotification suppresses subagents and parents with active children
+        let rootIdleSession = SessionSummary(
+            id: "root-conv",
+            title: "Coordinator",
+            stepCount: 5,
+            lastModifiedTime: nil,
+            status: "COMPLETED"
+        )
+        let runningChildByParent = SessionSummary(
+            id: "child-conv-1",
+            title: "Subagent",
+            stepCount: 2,
+            lastModifiedTime: nil,
+            status: "RUNNING",
+            parentConversationId: "root-conv",
+            rootConversationId: nil,
+            nestingDepth: 1
+        )
+        let runningWorkerByRoot = SessionSummary(
+            id: "worker-conv-2",
+            title: "Swarm Worker",
+            stepCount: 3,
+            lastModifiedTime: nil,
+            status: "RUNNING",
+            parentConversationId: "mid-conv",
+            rootConversationId: "root-conv",
+            nestingDepth: 2
+        )
+        let finishedChild = SessionSummary(
+            id: "child-conv-1",
+            title: "Subagent",
+            stepCount: 2,
+            lastModifiedTime: nil,
+            status: "COMPLETED",
+            parentConversationId: "root-conv",
+            rootConversationId: "root-conv",
+            nestingDepth: 1
+        )
+        let offlineMeta: [String: LocalSessionMetadata] = [
+            "desktop|offline-sub-1": LocalSessionMetadata(
+                cascadeId: "offline-sub-1",
+                title: "Offline Sub",
+                workspaceName: nil,
+                workspacePath: nil,
+                clientSource: .desktop,
+                parentConversationId: "root-conv",
+                nestingDepth: 1,
+                agentRole: nil
+            ),
+            "cli|offline-sub-2": LocalSessionMetadata(
+                cascadeId: "offline-sub-2",
+                title: "Offline CLI Sub",
+                workspaceName: nil,
+                workspacePath: nil,
+                clientSource: .cli,
+                parentConversationId: nil,
+                nestingDepth: 1,
+                agentRole: "worker"
+            ),
+            "offline-root": LocalSessionMetadata(
+                cascadeId: "offline-root",
+                title: "Offline Root",
+                workspaceName: nil,
+                workspacePath: nil,
+                clientSource: .desktop,
+                parentConversationId: nil,
+                nestingDepth: 0,
+                agentRole: nil
+            )
+        ]
+        check(
+            PilotHookProcessor.shouldSuppressTaskNotification(
+                conversationId: "child-conv-1",
+                sessions: [rootIdleSession, finishedChild]
+            )
+                && PilotHookProcessor.shouldSuppressTaskNotification(
+                    conversationId: "OFFLINE-SUB-1",
+                    sessions: [],
+                    localMetadata: offlineMeta
+                )
+                && PilotHookProcessor.shouldSuppressTaskNotification(
+                    conversationId: "offline-sub-2",
+                    sessions: [],
+                    localMetadata: offlineMeta
+                )
+                && !PilotHookProcessor.shouldSuppressTaskNotification(
+                    conversationId: "offline-root",
+                    sessions: [],
+                    localMetadata: offlineMeta
+                )
+                && PilotHookProcessor.shouldSuppressTaskNotification(
+                    conversationId: "ROOT-CONV",
+                    sessions: [rootIdleSession, runningChildByParent]
+                )
+                && PilotHookProcessor.shouldSuppressTaskNotification(
+                    conversationId: "root-conv",
+                    sessions: [rootIdleSession, runningWorkerByRoot]
+                )
+                && !PilotHookProcessor.shouldSuppressTaskNotification(
+                    conversationId: "root-conv",
+                    sessions: [rootIdleSession, finishedChild]
+                ),
+            "PilotHookProcessor.shouldSuppressTaskNotification suppresses subagents (live & metadata) and parent while children run, allowing parent once children finish"
         )
 
         exit(tracker.hasFailed ? 1 : 0)

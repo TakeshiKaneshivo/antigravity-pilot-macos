@@ -57,6 +57,10 @@ enum PilotHookProcessor {
 
         switch mode {
         case .stop:
+            if isSubagentOrSwarmWorkerStopPayload(json, conversationId: conversationId) {
+                return (nil, "{}")
+            }
+
             let reason = (json["terminationReason"] as? String)?
                 .trimmingCharacters(in: .whitespacesAndNewlines)
                 .uppercased() ?? ""
@@ -172,5 +176,74 @@ enum PilotHookProcessor {
             }
         }
         return (events, maxEpoch)
+    }
+
+    static func shouldSuppressTaskNotification(
+        conversationId: String,
+        sessions: [SessionSummary],
+        localMetadata: [String: LocalSessionMetadata] = [:]
+    ) -> Bool {
+        let cid = conversationId.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !cid.isEmpty else { return false }
+
+        if sessions.contains(where: { $0.id.lowercased() == cid && $0.isSubagent }) {
+            return true
+        }
+
+        for key in [cid, "desktop|\(cid)", "cli|\(cid)"] {
+            if let meta = localMetadata[key] {
+                let parent = meta.parentConversationId?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                if (!parent.isEmpty && parent.lowercased() != cid) || meta.nestingDepth > 0 {
+                    return true
+                }
+            }
+        }
+
+        if sessions.contains(where: { child in
+            guard child.isRunning, child.id.lowercased() != cid else { return false }
+            let parentMatch = child.parentConversationId?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == cid
+            let rootMatch = child.rootConversationId?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == cid
+            return parentMatch || rootMatch
+        }) {
+            return true
+        }
+
+        return false
+    }
+
+    private static func isSubagentOrSwarmWorkerStopPayload(_ json: [String: Any], conversationId: String) -> Bool {
+        if (json["isSubagent"] as? Bool) == true || (json["is_subagent"] as? Bool) == true {
+            return true
+        }
+
+        for key in ["parentConversationId", "parent_conversation_id"] {
+            if let raw = (json[key] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !raw.isEmpty,
+               raw.caseInsensitiveCompare(conversationId) != .orderedSame {
+                return true
+            }
+        }
+
+        for key in ["nestingDepth", "nesting_depth"] {
+            if let depth = json[key] as? Int, depth > 0 {
+                return true
+            }
+            if let depth = json[key] as? Double, depth > 0 {
+                return true
+            }
+            if let raw = (json[key] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+               let depth = Int(raw), depth > 0 {
+                return true
+            }
+        }
+
+        for key in ["agentRole", "agent_role", "swarmMember", "swarm_member", "workerName", "worker_name"] {
+            if let raw = (json[key] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !raw.isEmpty {
+                return true
+            }
+        }
+
+        return false
     }
 }

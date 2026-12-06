@@ -941,7 +941,12 @@ final class MonitorStore: ObservableObject {
                 if !wasWaiting && isWaitingNow {
                     onSessionApprovalFallback?(session)
                 } else if wasRunning && !isRunningNow && !isWaitingNow && !isCanceledNow {
-                    onSessionCompletedFallback?(session)
+                    if !PilotHookProcessor.shouldSuppressTaskNotification(
+                        conversationId: session.id,
+                        sessions: sessions
+                    ) {
+                        onSessionCompletedFallback?(session)
+                    }
                 }
             }
         }
