@@ -835,13 +835,18 @@ final class LanguageServerClient {
         var ttftCount = 0
         var totalCost = 0.0
         var anomalyCount = 0
+        var compactionCount = 0
+        var traceOrder: [String] = []
+        var traceBuckets: [String: (displayName: String, stepCount: Int, peakContextTokens: Int, estimatedCostUSD: Double)] = [:]
 
         for step in rawSteps {
             totalCost += step.estimatedCostUSD
             if step.anomalyKind != nil {
                 anomalyCount += 1
             }
-            if !step.isCompactionStep {
+            if step.isCompactionStep {
+                compactionCount += 1
+            } else {
                 if let dur = step.streamingDurationSec, dur > 0.05, step.outputTokens > 0 {
                     speedOutputSum += step.outputTokens
                     speedDurationSum += dur
@@ -851,6 +856,38 @@ final class LanguageServerClient {
                     ttftCount += 1
                 }
             }
+
+            let traceKey = step.modelId.isEmpty ? step.modelDisplayName : step.modelId
+            if !traceKey.isEmpty {
+                if var existing = traceBuckets[traceKey] {
+                    existing.stepCount += 1
+                    existing.peakContextTokens = max(existing.peakContextTokens, step.activeContextTokens)
+                    existing.estimatedCostUSD += step.estimatedCostUSD
+                    if existing.displayName.isEmpty && !step.modelDisplayName.isEmpty {
+                        existing.displayName = step.modelDisplayName
+                    }
+                    traceBuckets[traceKey] = existing
+                } else {
+                    traceOrder.append(traceKey)
+                    traceBuckets[traceKey] = (
+                        displayName: step.modelDisplayName.isEmpty ? traceKey : step.modelDisplayName,
+                        stepCount: 1,
+                        peakContextTokens: step.activeContextTokens,
+                        estimatedCostUSD: step.estimatedCostUSD
+                    )
+                }
+            }
+        }
+
+        let modelTraces: [SessionModelUsageTrace] = traceOrder.compactMap { key in
+            guard let b = traceBuckets[key] else { return nil }
+            return SessionModelUsageTrace(
+                modelId: key,
+                modelDisplayName: b.displayName,
+                stepCount: b.stepCount,
+                peakContextTokens: b.peakContextTokens,
+                estimatedCostUSD: b.estimatedCostUSD
+            )
         }
 
         let avgTPS = speedDurationSum > 0.05 ? Double(speedOutputSum) / speedDurationSum : nil
@@ -888,7 +925,9 @@ final class LanguageServerClient {
             sessionAvgTTFTSec: avgTTFT,
             sessionTotalCostUSD: totalCost,
             anomalyStepCount: anomalyCount,
-            recentSteps: recentSteps
+            recentSteps: recentSteps,
+            compactionCount: compactionCount,
+            modelTraces: modelTraces
         )
     }
 

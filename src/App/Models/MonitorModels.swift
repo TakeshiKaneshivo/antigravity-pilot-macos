@@ -574,6 +574,15 @@ struct SessionStepItem: Identifiable, Equatable {
     }
 }
 
+struct SessionModelUsageTrace: Identifiable, Equatable {
+    var id: String { modelId }
+    let modelId: String
+    let modelDisplayName: String
+    let stepCount: Int
+    let peakContextTokens: Int
+    let estimatedCostUSD: Double
+}
+
 struct SessionContextSnapshot: Equatable {
     let cascadeId: String
     let title: String
@@ -595,6 +604,8 @@ struct SessionContextSnapshot: Equatable {
     let sessionTotalCostUSD: Double
     let anomalyStepCount: Int
     let recentSteps: [SessionStepItem]
+    let compactionCount: Int
+    let modelTraces: [SessionModelUsageTrace]
 
     init(
         cascadeId: String,
@@ -616,7 +627,9 @@ struct SessionContextSnapshot: Equatable {
         sessionAvgTTFTSec: Double? = nil,
         sessionTotalCostUSD: Double = 0,
         anomalyStepCount: Int = 0,
-        recentSteps: [SessionStepItem] = []
+        recentSteps: [SessionStepItem] = [],
+        compactionCount: Int = 0,
+        modelTraces: [SessionModelUsageTrace] = []
     ) {
         self.cascadeId = cascadeId
         self.title = title
@@ -638,6 +651,8 @@ struct SessionContextSnapshot: Equatable {
         self.sessionTotalCostUSD = sessionTotalCostUSD
         self.anomalyStepCount = anomalyStepCount
         self.recentSteps = recentSteps
+        self.compactionCount = compactionCount
+        self.modelTraces = modelTraces
     }
 
     var activeContextTokens: Int {
@@ -682,9 +697,165 @@ enum UsagePeriod: String, CaseIterable, Identifiable {
     }
 }
 
-enum UsageClientSource: String, Codable, Equatable {
+enum UsageClientSource: String, Codable, Equatable, CaseIterable {
     case desktop
     case cli
+    case geminiCLI = "gemini_cli"
+
+    func localizedTitle(_ lang: AppLanguage) -> String {
+        switch self {
+        case .desktop:
+            return L10n.t(zhHans: "桌面端", zhHant: "桌面端", en: "Desktop", ru: "Десктоп", lang)
+        case .cli:
+            return L10n.t(zhHans: "CLI", zhHant: "CLI", en: "CLI", ru: "CLI", lang)
+        case .geminiCLI:
+            return L10n.t(zhHans: "Gemini CLI", zhHant: "Gemini CLI", en: "Gemini CLI", ru: "Gemini CLI", lang)
+        }
+    }
+}
+
+enum UsageSourceFilter: String, CaseIterable, Identifiable {
+    case all
+    case desktop
+    case cli
+    case geminiCLI = "gemini_cli"
+
+    var id: String { rawValue }
+
+    func localizedTitle(_ lang: AppLanguage) -> String {
+        switch self {
+        case .all:
+            return L10n.t(zhHans: "全部来源", zhHant: "全部來源", en: "All Sources", ru: "Все источники", lang)
+        case .desktop:
+            return L10n.t(zhHans: "桌面端", zhHant: "桌面端", en: "Desktop", ru: "Десктоп", lang)
+        case .cli:
+            return L10n.t(zhHans: "Antigravity CLI", zhHant: "Antigravity CLI", en: "Antigravity CLI", ru: "Antigravity CLI", lang)
+        case .geminiCLI:
+            return L10n.t(zhHans: "Gemini CLI", zhHant: "Gemini CLI", en: "Gemini CLI", ru: "Gemini CLI", lang)
+        }
+    }
+
+    func matches(_ source: UsageClientSource) -> Bool {
+        switch self {
+        case .all: return true
+        case .desktop: return source == .desktop
+        case .cli: return source == .cli
+        case .geminiCLI: return source == .geminiCLI
+        }
+    }
+}
+
+enum UsageCycleScope: Equatable {
+    case period(UsagePeriod)
+    case quota5h(windowStart: Date, windowEnd: Date)
+    case quotaWeekly(windowStart: Date, windowEnd: Date)
+}
+
+struct HourlyUsageBucket: Identifiable, Equatable, Codable {
+    var id: Int { hour }
+    let hour: Int
+    var inputTokens: Int
+    var cacheReadTokens: Int
+    var outputTokens: Int
+    var requestCount: Int
+    var estimatedCostUSD: Double
+    var cacheSavingsUSD: Double
+
+    init(
+        hour: Int,
+        inputTokens: Int = 0,
+        cacheReadTokens: Int = 0,
+        outputTokens: Int = 0,
+        requestCount: Int = 0,
+        estimatedCostUSD: Double = 0,
+        cacheSavingsUSD: Double = 0
+    ) {
+        self.hour = hour
+        self.inputTokens = inputTokens
+        self.cacheReadTokens = cacheReadTokens
+        self.outputTokens = outputTokens
+        self.requestCount = requestCount
+        self.estimatedCostUSD = estimatedCostUSD
+        self.cacheSavingsUSD = cacheSavingsUSD
+    }
+
+    var totalTokens: Int {
+        inputTokens + cacheReadTokens + outputTokens
+    }
+
+    var promptTokens: Int {
+        inputTokens + cacheReadTokens
+    }
+
+    var cacheHitRate: Double {
+        promptTokens > 0 ? Double(cacheReadTokens) / Double(promptTokens) : 0
+    }
+}
+
+struct ToolUsageSummary: Identifiable, Equatable, Codable {
+    var id: String { toolName }
+    let toolName: String
+    let category: String
+    var callCount: Int
+    var share: Double
+
+    static func categorize(_ toolName: String) -> String {
+        let low = toolName.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if low.hasPrefix("mcp_") || low.contains("::") {
+            return "mcp"
+        }
+        if low.contains("command") || low.contains("shell") || low == "bash" || low == "exec" || low.contains("terminal") {
+            return "shell"
+        }
+        if low.contains("grep") || low.contains("find") || low.contains("search") || low.contains("glob") || low.contains("ripgrep") {
+            return "search"
+        }
+        if low.contains("file") || low.contains("read_") || low.contains("write_") || low.contains("edit_") || low.contains("list_dir") || low.contains("replace") {
+            return "file"
+        }
+        if low.contains("url") || low.contains("fetch") || low.contains("browser") || low.contains("web") {
+            return "web"
+        }
+        if low.contains("subagent") || low.contains("swarm") || low.contains("ask_question") || low.contains("schedule") || low.contains("task") {
+            return "agent"
+        }
+        return "other"
+    }
+}
+
+struct ProjectDrilldownDetail: Equatable {
+    let projectKey: String
+    let displayName: String
+    let models: [ModelUsageSummary]
+    let sessions: [SessionUsageSummary]
+    let totalTokens: Int
+    let estimatedCostUSD: Double
+    let cacheSavingsUSD: Double
+    let cacheHitRate: Double
+    let over200kRequestCount: Int
+    let requestCount: Int
+}
+
+struct QuotaValueEstimate: Identifiable, Equatable {
+    enum Confidence: Equatable {
+        case insufficientSample
+        case roughEstimate
+        case normal
+    }
+
+    let id: String
+    let poolKey: String
+    let poolTitle: String
+    let windowKind: QuotaWindowKind
+    let remainingFraction: Double
+    let usedFraction: Double
+    let windowCostUSD: Double
+    let windowTokens: Int
+    let windowRequestCount: Int
+    let cacheHitRate: Double
+    let projectedFullCostUSD: Double?
+    let projectedFullTokens: Int?
+    let confidence: Confidence
 }
 
 struct DailyUsageBucket: Identifiable, Equatable, Codable {
@@ -954,6 +1125,81 @@ struct SessionUsageSummary: Identifiable, Equatable {
     }
 }
 
+struct UsageSnapshotRow: Equatable {
+    let cascadeId: String
+    let clientSource: UsageClientSource
+    let dateKey: String
+    let hourOfDay: Int
+    let minTimestampEpoch: Double
+    let maxTimestampEpoch: Double
+    let modelKey: String
+    let modelDisplayName: String
+    let projectKey: String
+    let projectDisplayName: String
+    let sessionTitle: String
+    let isOver200k: Bool
+    let inputTokens: Int
+    let cacheReadTokens: Int
+    let outputTokens: Int
+    let requestCount: Int
+    let estimatedCostUSD: Double
+    let cacheSavingsUSD: Double
+    let over200kPremiumUSD: Double
+    let toolCalls: [String: Int]
+
+    init(
+        cascadeId: String,
+        clientSource: UsageClientSource,
+        dateKey: String,
+        hourOfDay: Int = 0,
+        minTimestampEpoch: Double = 0,
+        maxTimestampEpoch: Double = 0,
+        modelKey: String,
+        modelDisplayName: String,
+        projectKey: String,
+        projectDisplayName: String,
+        sessionTitle: String,
+        isOver200k: Bool = false,
+        inputTokens: Int,
+        cacheReadTokens: Int,
+        outputTokens: Int,
+        requestCount: Int,
+        estimatedCostUSD: Double,
+        cacheSavingsUSD: Double = 0,
+        over200kPremiumUSD: Double = 0,
+        toolCalls: [String: Int] = [:]
+    ) {
+        self.cascadeId = cascadeId
+        self.clientSource = clientSource
+        self.dateKey = dateKey
+        self.hourOfDay = max(0, min(23, hourOfDay))
+        self.minTimestampEpoch = minTimestampEpoch
+        self.maxTimestampEpoch = maxTimestampEpoch
+        self.modelKey = modelKey
+        self.modelDisplayName = modelDisplayName
+        self.projectKey = projectKey
+        self.projectDisplayName = projectDisplayName
+        self.sessionTitle = sessionTitle
+        self.isOver200k = isOver200k
+        self.inputTokens = inputTokens
+        self.cacheReadTokens = cacheReadTokens
+        self.outputTokens = outputTokens
+        self.requestCount = requestCount
+        self.estimatedCostUSD = estimatedCostUSD
+        self.cacheSavingsUSD = cacheSavingsUSD
+        self.over200kPremiumUSD = over200kPremiumUSD
+        self.toolCalls = toolCalls
+    }
+
+    var totalTokens: Int {
+        inputTokens + cacheReadTokens + outputTokens
+    }
+
+    var promptTokens: Int {
+        inputTokens + cacheReadTokens
+    }
+}
+
 struct UsageHistorySnapshot: Equatable {
     let dailyBuckets: [DailyUsageBucket] // sorted ascending by dateKey
     let modelSummariesByPeriod: [UsagePeriod: [ModelUsageSummary]]
@@ -963,7 +1209,12 @@ struct UsageHistorySnapshot: Equatable {
     let scannedFilesCount: Int
     let desktopArchiveCount: Int
     let cliArchiveCount: Int
+    let geminiCLIArchiveCount: Int
     let scannedAt: Date
+    let cachedRows: [UsageSnapshotRow]
+    let hourlyBucketsByPeriod: [UsagePeriod: [HourlyUsageBucket]]
+    let toolSummariesByPeriod: [UsagePeriod: [ToolUsageSummary]]
+    let projectDrilldownsByPeriod: [UsagePeriod: [String: ProjectDrilldownDetail]]
 
     init(
         dailyBuckets: [DailyUsageBucket],
@@ -974,7 +1225,12 @@ struct UsageHistorySnapshot: Equatable {
         scannedFilesCount: Int,
         desktopArchiveCount: Int? = nil,
         cliArchiveCount: Int = 0,
-        scannedAt: Date
+        geminiCLIArchiveCount: Int = 0,
+        scannedAt: Date,
+        cachedRows: [UsageSnapshotRow] = [],
+        hourlyBucketsByPeriod: [UsagePeriod: [HourlyUsageBucket]] = [:],
+        toolSummariesByPeriod: [UsagePeriod: [ToolUsageSummary]] = [:],
+        projectDrilldownsByPeriod: [UsagePeriod: [String: ProjectDrilldownDetail]] = [:]
     ) {
         self.dailyBuckets = dailyBuckets
         self.modelSummariesByPeriod = modelSummariesByPeriod
@@ -984,7 +1240,12 @@ struct UsageHistorySnapshot: Equatable {
         self.scannedFilesCount = scannedFilesCount
         self.desktopArchiveCount = desktopArchiveCount ?? scannedFilesCount
         self.cliArchiveCount = cliArchiveCount
+        self.geminiCLIArchiveCount = geminiCLIArchiveCount
         self.scannedAt = scannedAt
+        self.cachedRows = cachedRows
+        self.hourlyBucketsByPeriod = hourlyBucketsByPeriod
+        self.toolSummariesByPeriod = toolSummariesByPeriod
+        self.projectDrilldownsByPeriod = projectDrilldownsByPeriod
     }
 
     static let empty = UsageHistorySnapshot(
@@ -996,8 +1257,667 @@ struct UsageHistorySnapshot: Equatable {
         scannedFilesCount: 0,
         desktopArchiveCount: 0,
         cliArchiveCount: 0,
-        scannedAt: Date()
+        geminiCLIArchiveCount: 0,
+        scannedAt: Date(),
+        cachedRows: [],
+        hourlyBucketsByPeriod: [:],
+        toolSummariesByPeriod: [:],
+        projectDrilldownsByPeriod: [:]
     )
+
+    func filtered(by source: UsageSourceFilter) -> UsageHistorySnapshot {
+        if source == .all {
+            return self
+        }
+        let matchingRows = cachedRows.filter { source.matches($0.clientSource) }
+        let dCount = source == .desktop ? desktopArchiveCount : 0
+        let cCount = source == .cli ? cliArchiveCount : 0
+        let gCount = source == .geminiCLI ? geminiCLIArchiveCount : 0
+        return Self.build(
+            from: matchingRows,
+            scannedFilesCount: dCount + cCount + gCount,
+            desktopArchiveCount: dCount,
+            cliArchiveCount: cCount,
+            geminiCLIArchiveCount: gCount,
+            scannedAt: scannedAt
+        )
+    }
+
+    func quotaWindowSummary(start: Date, end: Date, source: UsageSourceFilter) -> UsageHistorySnapshot {
+        guard start <= end else {
+            return Self.build(
+                from: [],
+                scannedFilesCount: 0,
+                desktopArchiveCount: 0,
+                cliArchiveCount: 0,
+                geminiCLIArchiveCount: 0,
+                scannedAt: scannedAt
+            )
+        }
+        let startEpoch = start.timeIntervalSince1970
+        let endEpoch = end.timeIntervalSince1970
+        let matchingRows = cachedRows.filter { row in
+            guard source.matches(row.clientSource) else { return false }
+            guard row.maxTimestampEpoch > 0 && row.minTimestampEpoch > 0 else { return false }
+            return row.maxTimestampEpoch >= startEpoch && row.minTimestampEpoch <= endEpoch
+        }
+        let dCount = (source == .all || source == .desktop) ? desktopArchiveCount : 0
+        let cCount = (source == .all || source == .cli) ? cliArchiveCount : 0
+        let gCount = (source == .all || source == .geminiCLI) ? geminiCLIArchiveCount : 0
+        return Self.build(
+            from: matchingRows,
+            scannedFilesCount: dCount + cCount + gCount,
+            desktopArchiveCount: dCount,
+            cliArchiveCount: cCount,
+            geminiCLIArchiveCount: gCount,
+            scannedAt: scannedAt
+        )
+    }
+
+    func estimateQuotaValues(
+        pools: [QuotaPoolGroup],
+        source: UsageSourceFilter,
+        now: Date = Date()
+    ) -> [QuotaValueEstimate] {
+        let poolKeysPresent = Set(pools.map(\.stablePoolKey))
+        var estimates: [QuotaValueEstimate] = []
+
+        for pool in pools {
+            let poolKey = pool.stablePoolKey
+            let normalizedPoolModels: Set<String> = Set(pool.models.flatMap { item -> [String] in
+                let mid = item.modelId.trimmingCharacters(in: .whitespacesAndNewlines)
+                let lbl = item.label.trimmingCharacters(in: .whitespacesAndNewlines)
+                var keys: [String] = []
+                if !mid.isEmpty {
+                    keys.append(mid.lowercased())
+                    keys.append(PricingCatalog.normalizeModelKey(mid).lowercased())
+                }
+                if !lbl.isEmpty {
+                    keys.append(lbl.lowercased())
+                    keys.append(PricingCatalog.normalizeModelKey(lbl).lowercased())
+                }
+                return keys
+            })
+
+            for bucket in pool.buckets {
+                let windowDuration: TimeInterval
+                switch bucket.windowKind {
+                case .fiveHour:
+                    windowDuration = 5 * 3600
+                case .weekly:
+                    windowDuration = 7 * 86400
+                case .unknown:
+                    continue
+                }
+                guard let resetTime = bucket.resetTime else { continue }
+                let windowStart = resetTime.addingTimeInterval(-windowDuration)
+                let windowEnd = resetTime
+                let startEpoch = windowStart.timeIntervalSince1970
+                let endEpoch = windowEnd.timeIntervalSince1970
+
+                let remaining = min(1.0, max(0.0, bucket.remainingFraction))
+                let used = max(0.0, 1.0 - remaining)
+
+                var costUSD = 0.0
+                var inputTok = 0
+                var cacheTok = 0
+                var outputTok = 0
+                var reqCount = 0
+
+                for row in cachedRows {
+                    guard source.matches(row.clientSource) else { continue }
+                    guard row.maxTimestampEpoch > 0 && row.minTimestampEpoch > 0 else { continue }
+                    guard row.maxTimestampEpoch >= startEpoch && row.minTimestampEpoch <= endEpoch else { continue }
+                    guard Self.pool(
+                        poolKey: poolKey,
+                        poolKeysPresent: poolKeysPresent,
+                        normalizedPoolModels: normalizedPoolModels,
+                        matchesModelKey: row.modelKey
+                    ) else { continue }
+
+                    costUSD += row.estimatedCostUSD
+                    inputTok += row.inputTokens
+                    cacheTok += row.cacheReadTokens
+                    outputTok += row.outputTokens
+                    reqCount += row.requestCount
+                }
+
+                let totalTok = inputTok + cacheTok + outputTok
+                let promptTok = inputTok + cacheTok
+                let hitRate = promptTok > 0 ? Double(cacheTok) / Double(promptTok) : 0
+
+                let confidence: QuotaValueEstimate.Confidence
+                let projectedCost: Double?
+                let projectedTokens: Int?
+                if used < 0.05 || reqCount == 0 {
+                    confidence = .insufficientSample
+                    projectedCost = nil
+                    projectedTokens = nil
+                } else if used < 0.15 {
+                    confidence = .roughEstimate
+                    projectedCost = costUSD / used
+                    projectedTokens = Int((Double(totalTok) / used).rounded())
+                } else {
+                    confidence = .normal
+                    projectedCost = costUSD / used
+                    projectedTokens = Int((Double(totalTok) / used).rounded())
+                }
+
+                estimates.append(QuotaValueEstimate(
+                    id: "\(poolKey)|\(bucket.windowKind.rawValue)|\(bucket.id)",
+                    poolKey: poolKey,
+                    poolTitle: pool.title,
+                    windowKind: bucket.windowKind,
+                    remainingFraction: remaining,
+                    usedFraction: used,
+                    windowCostUSD: costUSD,
+                    windowTokens: totalTok,
+                    windowRequestCount: reqCount,
+                    cacheHitRate: hitRate,
+                    projectedFullCostUSD: projectedCost,
+                    projectedFullTokens: projectedTokens,
+                    confidence: confidence
+                ))
+            }
+        }
+
+        return estimates
+    }
+
+    private static func pool(
+        poolKey: String,
+        poolKeysPresent: Set<String>,
+        normalizedPoolModels: Set<String>,
+        matchesModelKey modelKey: String
+    ) -> Bool {
+        let low = modelKey.lowercased()
+        switch poolKey {
+        case "gemini-argon":
+            return low.contains("argon")
+        case "gemini-carbon":
+            return low.contains("carbon")
+        case "third-party-claude-gpt":
+            return low.contains("claude") || low.contains("gpt")
+        case "gemini":
+            if low.contains("claude") || low.contains("gpt") { return false }
+            if poolKeysPresent.contains("gemini-argon") && low.contains("argon") { return false }
+            if poolKeysPresent.contains("gemini-carbon") && low.contains("carbon") { return false }
+            return low.contains("gemini") || normalizedPoolModels.contains(low)
+        default:
+            return normalizedPoolModels.contains(low)
+        }
+    }
+
+    static func build(
+        from rows: [UsageSnapshotRow],
+        scannedFilesCount: Int,
+        desktopArchiveCount: Int,
+        cliArchiveCount: Int,
+        geminiCLIArchiveCount: Int = 0,
+        scannedAt: Date = Date(),
+        referenceDate: Date = Date()
+    ) -> UsageHistorySnapshot {
+        let df = DateFormatter()
+        df.calendar = Calendar(identifier: .gregorian)
+        df.locale = Locale(identifier: "en_US_POSIX")
+        df.timeZone = .current
+        df.dateFormat = "yyyy-MM-dd"
+
+        let cal = Calendar.current
+        let todayKey = df.string(from: referenceDate)
+        let cutoff7Key = df.string(from: cal.date(byAdding: .day, value: -6, to: referenceDate) ?? referenceDate)
+        let cutoff30Key = df.string(from: cal.date(byAdding: .day, value: -29, to: referenceDate) ?? referenceDate)
+
+        var dailyMap: [String: DailyUsageBucket] = [:]
+        var periodModelMaps: [UsagePeriod: [String: ModelUsageSummary]] = [
+            .today: [:], .days7: [:], .days30: [:], .all: [:]
+        ]
+        var periodProjectMaps: [UsagePeriod: [String: (summary: ProjectUsageSummary, sessionIds: Set<String>)]] = [
+            .today: [:], .days7: [:], .days30: [:], .all: [:]
+        ]
+        var periodSessionMaps: [UsagePeriod: [String: SessionUsageSummary]] = [
+            .today: [:], .days7: [:], .days30: [:], .all: [:]
+        ]
+        var periodTotals: [UsagePeriod: DailyUsageBucket] = [
+            .today: DailyUsageBucket(dateKey: todayKey, inputTokens: 0, cacheReadTokens: 0, outputTokens: 0, requestCount: 0, estimatedCostUSD: 0, cacheSavingsUSD: 0),
+            .days7: DailyUsageBucket(dateKey: cutoff7Key, inputTokens: 0, cacheReadTokens: 0, outputTokens: 0, requestCount: 0, estimatedCostUSD: 0, cacheSavingsUSD: 0),
+            .days30: DailyUsageBucket(dateKey: cutoff30Key, inputTokens: 0, cacheReadTokens: 0, outputTokens: 0, requestCount: 0, estimatedCostUSD: 0, cacheSavingsUSD: 0),
+            .all: DailyUsageBucket(dateKey: "all", inputTokens: 0, cacheReadTokens: 0, outputTokens: 0, requestCount: 0, estimatedCostUSD: 0, cacheSavingsUSD: 0)
+        ]
+        var periodHourlyMaps: [UsagePeriod: [Int: HourlyUsageBucket]] = [
+            .today: [:], .days7: [:], .days30: [:], .all: [:]
+        ]
+        var periodToolCounts: [UsagePeriod: [String: Int]] = [
+            .today: [:], .days7: [:], .days30: [:], .all: [:]
+        ]
+        var periodDrilldownAccum: [UsagePeriod: [String: DrilldownAccumulator]] = [
+            .today: [:], .days7: [:], .days30: [:], .all: [:]
+        ]
+
+        for row in rows {
+            let rowTotalTokens = row.totalTokens
+            let rowOver200kReq = row.isOver200k ? row.requestCount : 0
+            let rowOver200kTok = row.isOver200k ? rowTotalTokens : 0
+            let rowOver200kPrem = row.isOver200k ? row.over200kPremiumUSD : 0.0
+
+            if var day = dailyMap[row.dateKey] {
+                day.inputTokens += row.inputTokens
+                day.cacheReadTokens += row.cacheReadTokens
+                day.outputTokens += row.outputTokens
+                day.requestCount += row.requestCount
+                day.estimatedCostUSD += row.estimatedCostUSD
+                day.cacheSavingsUSD += row.cacheSavingsUSD
+                day.over200kRequestCount += rowOver200kReq
+                day.over200kTokens += rowOver200kTok
+                day.over200kPremiumUSD += rowOver200kPrem
+                dailyMap[row.dateKey] = day
+            } else {
+                dailyMap[row.dateKey] = DailyUsageBucket(
+                    dateKey: row.dateKey,
+                    inputTokens: row.inputTokens,
+                    cacheReadTokens: row.cacheReadTokens,
+                    outputTokens: row.outputTokens,
+                    requestCount: row.requestCount,
+                    estimatedCostUSD: row.estimatedCostUSD,
+                    cacheSavingsUSD: row.cacheSavingsUSD,
+                    over200kRequestCount: rowOver200kReq,
+                    over200kTokens: rowOver200kTok,
+                    over200kPremiumUSD: rowOver200kPrem
+                )
+            }
+
+            let sessionMapKey = "\(row.clientSource.rawValue)|\(row.cascadeId.lowercased())"
+            let projectNameForSession: String? = row.projectKey == "__unassigned__" ? nil : row.projectDisplayName
+
+            for period in UsagePeriod.allCases {
+                let matches: Bool
+                switch period {
+                case .today: matches = row.dateKey == todayKey
+                case .days7: matches = row.dateKey >= cutoff7Key
+                case .days30: matches = row.dateKey >= cutoff30Key
+                case .all: matches = true
+                }
+                guard matches else { continue }
+
+                if var tot = periodTotals[period] {
+                    tot.inputTokens += row.inputTokens
+                    tot.cacheReadTokens += row.cacheReadTokens
+                    tot.outputTokens += row.outputTokens
+                    tot.requestCount += row.requestCount
+                    tot.estimatedCostUSD += row.estimatedCostUSD
+                    tot.cacheSavingsUSD += row.cacheSavingsUSD
+                    tot.over200kRequestCount += rowOver200kReq
+                    tot.over200kTokens += rowOver200kTok
+                    tot.over200kPremiumUSD += rowOver200kPrem
+                    periodTotals[period] = tot
+                }
+
+                // Hourly bucket
+                var hourlyMap = periodHourlyMaps[period] ?? [:]
+                let hour = max(0, min(23, row.hourOfDay))
+                if var hb = hourlyMap[hour] {
+                    hb.inputTokens += row.inputTokens
+                    hb.cacheReadTokens += row.cacheReadTokens
+                    hb.outputTokens += row.outputTokens
+                    hb.requestCount += row.requestCount
+                    hb.estimatedCostUSD += row.estimatedCostUSD
+                    hb.cacheSavingsUSD += row.cacheSavingsUSD
+                    hourlyMap[hour] = hb
+                } else {
+                    hourlyMap[hour] = HourlyUsageBucket(
+                        hour: hour,
+                        inputTokens: row.inputTokens,
+                        cacheReadTokens: row.cacheReadTokens,
+                        outputTokens: row.outputTokens,
+                        requestCount: row.requestCount,
+                        estimatedCostUSD: row.estimatedCostUSD,
+                        cacheSavingsUSD: row.cacheSavingsUSD
+                    )
+                }
+                periodHourlyMaps[period] = hourlyMap
+
+                // Tool calls
+                if !row.toolCalls.isEmpty {
+                    var tMap = periodToolCounts[period] ?? [:]
+                    for (tool, count) in row.toolCalls where count > 0 {
+                        tMap[tool, default: 0] += count
+                    }
+                    periodToolCounts[period] = tMap
+                }
+
+                // Model breakdown
+                var modelMap = periodModelMaps[period] ?? [:]
+                modelMap[row.modelKey] = accumulateModel(
+                    existing: modelMap[row.modelKey],
+                    row: row,
+                    over200kReq: rowOver200kReq,
+                    over200kTok: rowOver200kTok,
+                    over200kPrem: rowOver200kPrem
+                )
+                periodModelMaps[period] = modelMap
+
+                // Project breakdown
+                var projMap = periodProjectMaps[period] ?? [:]
+                if var existingProj = projMap[row.projectKey] {
+                    existingProj.sessionIds.insert(sessionMapKey)
+                    let s = existingProj.summary
+                    existingProj.summary = ProjectUsageSummary(
+                        projectKey: row.projectKey,
+                        displayName: row.projectDisplayName,
+                        inputTokens: s.inputTokens + row.inputTokens,
+                        cacheReadTokens: s.cacheReadTokens + row.cacheReadTokens,
+                        outputTokens: s.outputTokens + row.outputTokens,
+                        requestCount: s.requestCount + row.requestCount,
+                        sessionCount: existingProj.sessionIds.count,
+                        estimatedCostUSD: s.estimatedCostUSD + row.estimatedCostUSD,
+                        cacheSavingsUSD: s.cacheSavingsUSD + row.cacheSavingsUSD,
+                        over200kRequestCount: s.over200kRequestCount + rowOver200kReq,
+                        over200kTokens: s.over200kTokens + rowOver200kTok,
+                        over200kPremiumUSD: s.over200kPremiumUSD + rowOver200kPrem
+                    )
+                    projMap[row.projectKey] = existingProj
+                } else {
+                    projMap[row.projectKey] = (
+                        ProjectUsageSummary(
+                            projectKey: row.projectKey,
+                            displayName: row.projectDisplayName,
+                            inputTokens: row.inputTokens,
+                            cacheReadTokens: row.cacheReadTokens,
+                            outputTokens: row.outputTokens,
+                            requestCount: row.requestCount,
+                            sessionCount: 1,
+                            estimatedCostUSD: row.estimatedCostUSD,
+                            cacheSavingsUSD: row.cacheSavingsUSD,
+                            over200kRequestCount: rowOver200kReq,
+                            over200kTokens: rowOver200kTok,
+                            over200kPremiumUSD: rowOver200kPrem
+                        ),
+                        Set([sessionMapKey])
+                    )
+                }
+                periodProjectMaps[period] = projMap
+
+                // Session breakdown
+                var sessMap = periodSessionMaps[period] ?? [:]
+                sessMap[sessionMapKey] = accumulateSession(
+                    existing: sessMap[sessionMapKey],
+                    row: row,
+                    projectName: projectNameForSession,
+                    over200kReq: rowOver200kReq,
+                    over200kTok: rowOver200kTok,
+                    over200kPrem: rowOver200kPrem
+                )
+                periodSessionMaps[period] = sessMap
+
+                // Project drilldown
+                var drillMap = periodDrilldownAccum[period] ?? [:]
+                var drill = drillMap[row.projectKey] ?? DrilldownAccumulator(
+                    projectKey: row.projectKey,
+                    displayName: row.projectDisplayName
+                )
+                drill.models[row.modelKey] = accumulateModel(
+                    existing: drill.models[row.modelKey],
+                    row: row,
+                    over200kReq: rowOver200kReq,
+                    over200kTok: rowOver200kTok,
+                    over200kPrem: rowOver200kPrem
+                )
+                drill.sessions[sessionMapKey] = accumulateSession(
+                    existing: drill.sessions[sessionMapKey],
+                    row: row,
+                    projectName: projectNameForSession,
+                    over200kReq: rowOver200kReq,
+                    over200kTok: rowOver200kTok,
+                    over200kPrem: rowOver200kPrem
+                )
+                drill.inputTokens += row.inputTokens
+                drill.cacheReadTokens += row.cacheReadTokens
+                drill.outputTokens += row.outputTokens
+                drill.estimatedCostUSD += row.estimatedCostUSD
+                drill.cacheSavingsUSD += row.cacheSavingsUSD
+                drill.over200kRequestCount += rowOver200kReq
+                drill.requestCount += row.requestCount
+                drillMap[row.projectKey] = drill
+                periodDrilldownAccum[period] = drillMap
+            }
+        }
+
+        let sortedDays = dailyMap.values.sorted { $0.dateKey < $1.dateKey }
+        var sortedModelsByPeriod: [UsagePeriod: [ModelUsageSummary]] = [:]
+        var sortedProjectsByPeriod: [UsagePeriod: [ProjectUsageSummary]] = [:]
+        var sortedSessionsByPeriod: [UsagePeriod: [SessionUsageSummary]] = [:]
+        var hourlyBucketsByPeriod: [UsagePeriod: [HourlyUsageBucket]] = [:]
+        var toolSummariesByPeriod: [UsagePeriod: [ToolUsageSummary]] = [:]
+        var projectDrilldownsByPeriod: [UsagePeriod: [String: ProjectDrilldownDetail]] = [:]
+
+        for period in UsagePeriod.allCases {
+            let modelVals = periodModelMaps[period].map { Array($0.values) } ?? []
+            sortedModelsByPeriod[period] = modelVals.sorted { $0.totalTokens > $1.totalTokens }
+
+            let projVals = periodProjectMaps[period].map { $0.values.map(\.summary) } ?? []
+            sortedProjectsByPeriod[period] = mergeTopByCostAndTokens(
+                projVals,
+                costOf: \.estimatedCostUSD,
+                tokensOf: \.totalTokens,
+                idOf: \.projectKey,
+                eachCap: 30,
+                maxTotal: 50
+            )
+
+            let sessVals = periodSessionMaps[period].map { Array($0.values) } ?? []
+            sortedSessionsByPeriod[period] = mergeTopByCostAndTokens(
+                sessVals,
+                costOf: \.estimatedCostUSD,
+                tokensOf: \.totalTokens,
+                idOf: \.id,
+                eachCap: 30,
+                maxTotal: 50
+            )
+
+            let totalReqInPeriod = periodTotals[period]?.requestCount ?? 0
+            if totalReqInPeriod > 0 {
+                let hMap = periodHourlyMaps[period] ?? [:]
+                hourlyBucketsByPeriod[period] = (0..<24).map { hour in
+                    hMap[hour] ?? HourlyUsageBucket(hour: hour)
+                }
+            } else {
+                hourlyBucketsByPeriod[period] = []
+            }
+
+            let tCounts = periodToolCounts[period] ?? [:]
+            let totalToolCalls = tCounts.values.reduce(0, +)
+            if totalToolCalls > 0 {
+                toolSummariesByPeriod[period] = tCounts
+                    .map { (toolName, count) in
+                        ToolUsageSummary(
+                            toolName: toolName,
+                            category: ToolUsageSummary.categorize(toolName),
+                            callCount: count,
+                            share: Double(count) / Double(totalToolCalls)
+                        )
+                    }
+                    .sorted {
+                        if $0.callCount != $1.callCount { return $0.callCount > $1.callCount }
+                        return $0.toolName < $1.toolName
+                    }
+            } else {
+                toolSummariesByPeriod[period] = []
+            }
+
+            let drillAccumMap = periodDrilldownAccum[period] ?? [:]
+            var drillBuilt: [String: ProjectDrilldownDetail] = [:]
+            for (projKey, acc) in drillAccumMap {
+                let promptTok = acc.inputTokens + acc.cacheReadTokens
+                let hitRate = promptTok > 0 ? Double(acc.cacheReadTokens) / Double(promptTok) : 0
+                let models = Array(acc.models.values).sorted { $0.totalTokens > $1.totalTokens }
+                let sessions = mergeTopByCostAndTokens(
+                    Array(acc.sessions.values),
+                    costOf: \.estimatedCostUSD,
+                    tokensOf: \.totalTokens,
+                    idOf: \.id,
+                    eachCap: 30,
+                    maxTotal: 50
+                )
+                drillBuilt[projKey] = ProjectDrilldownDetail(
+                    projectKey: projKey,
+                    displayName: acc.displayName,
+                    models: models,
+                    sessions: sessions,
+                    totalTokens: acc.inputTokens + acc.cacheReadTokens + acc.outputTokens,
+                    estimatedCostUSD: acc.estimatedCostUSD,
+                    cacheSavingsUSD: acc.cacheSavingsUSD,
+                    cacheHitRate: hitRate,
+                    over200kRequestCount: acc.over200kRequestCount,
+                    requestCount: acc.requestCount
+                )
+            }
+            projectDrilldownsByPeriod[period] = drillBuilt
+        }
+
+        return UsageHistorySnapshot(
+            dailyBuckets: sortedDays,
+            modelSummariesByPeriod: sortedModelsByPeriod,
+            projectSummariesByPeriod: sortedProjectsByPeriod,
+            sessionSummariesByPeriod: sortedSessionsByPeriod,
+            totalsByPeriod: periodTotals,
+            scannedFilesCount: scannedFilesCount,
+            desktopArchiveCount: desktopArchiveCount,
+            cliArchiveCount: cliArchiveCount,
+            geminiCLIArchiveCount: geminiCLIArchiveCount,
+            scannedAt: scannedAt,
+            cachedRows: rows,
+            hourlyBucketsByPeriod: hourlyBucketsByPeriod,
+            toolSummariesByPeriod: toolSummariesByPeriod,
+            projectDrilldownsByPeriod: projectDrilldownsByPeriod
+        )
+    }
+
+    private struct DrilldownAccumulator {
+        let projectKey: String
+        let displayName: String
+        var models: [String: ModelUsageSummary] = [:]
+        var sessions: [String: SessionUsageSummary] = [:]
+        var inputTokens: Int = 0
+        var cacheReadTokens: Int = 0
+        var outputTokens: Int = 0
+        var estimatedCostUSD: Double = 0
+        var cacheSavingsUSD: Double = 0
+        var over200kRequestCount: Int = 0
+        var requestCount: Int = 0
+    }
+
+    private static func accumulateModel(
+        existing: ModelUsageSummary?,
+        row: UsageSnapshotRow,
+        over200kReq: Int,
+        over200kTok: Int,
+        over200kPrem: Double
+    ) -> ModelUsageSummary {
+        if let existing {
+            return ModelUsageSummary(
+                modelKey: row.modelKey,
+                displayName: row.modelDisplayName,
+                inputTokens: existing.inputTokens + row.inputTokens,
+                cacheReadTokens: existing.cacheReadTokens + row.cacheReadTokens,
+                outputTokens: existing.outputTokens + row.outputTokens,
+                requestCount: existing.requestCount + row.requestCount,
+                estimatedCostUSD: existing.estimatedCostUSD + row.estimatedCostUSD,
+                cacheSavingsUSD: existing.cacheSavingsUSD + row.cacheSavingsUSD,
+                over200kRequestCount: existing.over200kRequestCount + over200kReq,
+                over200kTokens: existing.over200kTokens + over200kTok,
+                over200kPremiumUSD: existing.over200kPremiumUSD + over200kPrem
+            )
+        }
+        return ModelUsageSummary(
+            modelKey: row.modelKey,
+            displayName: row.modelDisplayName,
+            inputTokens: row.inputTokens,
+            cacheReadTokens: row.cacheReadTokens,
+            outputTokens: row.outputTokens,
+            requestCount: row.requestCount,
+            estimatedCostUSD: row.estimatedCostUSD,
+            cacheSavingsUSD: row.cacheSavingsUSD,
+            over200kRequestCount: over200kReq,
+            over200kTokens: over200kTok,
+            over200kPremiumUSD: over200kPrem
+        )
+    }
+
+    private static func accumulateSession(
+        existing: SessionUsageSummary?,
+        row: UsageSnapshotRow,
+        projectName: String?,
+        over200kReq: Int,
+        over200kTok: Int,
+        over200kPrem: Double
+    ) -> SessionUsageSummary {
+        if let existing {
+            return SessionUsageSummary(
+                cascadeId: row.cascadeId.lowercased(),
+                title: row.sessionTitle,
+                projectName: projectName,
+                clientSource: row.clientSource,
+                inputTokens: existing.inputTokens + row.inputTokens,
+                cacheReadTokens: existing.cacheReadTokens + row.cacheReadTokens,
+                outputTokens: existing.outputTokens + row.outputTokens,
+                requestCount: existing.requestCount + row.requestCount,
+                estimatedCostUSD: existing.estimatedCostUSD + row.estimatedCostUSD,
+                cacheSavingsUSD: existing.cacheSavingsUSD + row.cacheSavingsUSD,
+                over200kRequestCount: existing.over200kRequestCount + over200kReq,
+                over200kTokens: existing.over200kTokens + over200kTok,
+                over200kPremiumUSD: existing.over200kPremiumUSD + over200kPrem,
+                lastDateKey: max(existing.lastDateKey, row.dateKey)
+            )
+        }
+        return SessionUsageSummary(
+            cascadeId: row.cascadeId.lowercased(),
+            title: row.sessionTitle,
+            projectName: projectName,
+            clientSource: row.clientSource,
+            inputTokens: row.inputTokens,
+            cacheReadTokens: row.cacheReadTokens,
+            outputTokens: row.outputTokens,
+            requestCount: row.requestCount,
+            estimatedCostUSD: row.estimatedCostUSD,
+            cacheSavingsUSD: row.cacheSavingsUSD,
+            over200kRequestCount: over200kReq,
+            over200kTokens: over200kTok,
+            over200kPremiumUSD: over200kPrem,
+            lastDateKey: row.dateKey
+        )
+    }
+
+    static func mergeTopByCostAndTokens<T>(
+        _ items: [T],
+        costOf: (T) -> Double,
+        tokensOf: (T) -> Int,
+        idOf: (T) -> String,
+        eachCap: Int,
+        maxTotal: Int
+    ) -> [T] {
+        let byCost = items.sorted {
+            let c0 = costOf($0)
+            let c1 = costOf($1)
+            if abs(c0 - c1) > 1e-9 { return c0 > c1 }
+            return tokensOf($0) > tokensOf($1)
+        }
+        let byTokens = items.sorted { tokensOf($0) > tokensOf($1) }
+
+        var seen = Set<String>()
+        var merged: [T] = []
+        for item in byCost.prefix(eachCap) {
+            if seen.insert(idOf(item)).inserted {
+                merged.append(item)
+            }
+        }
+        for item in byTokens.prefix(eachCap) {
+            if merged.count >= maxTotal { break }
+            if seen.insert(idOf(item)).inserted {
+                merged.append(item)
+            }
+        }
+        return Array(merged.prefix(maxTotal))
+    }
 }
 
 struct ModelCatalogEntry: Equatable {
