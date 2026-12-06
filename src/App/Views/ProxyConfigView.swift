@@ -295,11 +295,10 @@ struct ProxyConfigView: View {
                             appModel.checkProxyHealth()
                         } label: {
                             Image(systemName: "arrow.clockwise")
-                                .font(.caption)
+                                .font(.system(size: 11.5, weight: .medium))
                                 .applyPulseSymbolEffect(appModel.healthReport.level == .checking)
                         }
-                        .buttonStyle(.bordered)
-                        .controlSize(.small)
+                        .buttonStyle(PilotSubtleButtonStyle(size: .icon))
                         .help(L10n.t("立即重测三阶代理健康", "Re-run 3-stage proxy health probe", lang))
 
                         Button {
@@ -310,10 +309,15 @@ struct ProxyConfigView: View {
                             }
                         } label: {
                             Image(systemName: "info.circle")
-                                .font(.caption)
+                                .font(.system(size: 11.5, weight: .medium))
                         }
-                        .buttonStyle(.bordered)
-                        .controlSize(.small)
+                        .buttonStyle(
+                            PilotSubtleButtonStyle(
+                                size: .icon,
+                                tint: showHealthPopover ? .accentColor : nil,
+                                isActive: showHealthPopover
+                            )
+                        )
                         .help(L10n.t("查看三阶诊断详情", "View 3-stage diagnostic details", lang))
                         .popover(isPresented: $showHealthPopover, arrowEdge: .bottom) {
                             healthDetailPopover
@@ -427,21 +431,30 @@ struct ProxyConfigView: View {
                             refreshSystemProxySnapshot()
                             appModel.checkProxyHealth()
                         } label: {
-                            HStack(spacing: 3) {
+                            HStack(spacing: 3.5) {
                                 Image(systemName: "arrow.clockwise")
-                                    .font(.system(size: 10, weight: .medium))
+                                    .font(.system(size: 9.5, weight: .semibold))
+                                    .applyPulseSymbolEffect(appModel.healthReport.level == .checking)
                                 Text(L10n.t(
-                                    zhHans: "刷新系统代理",
-                                    zhHant: "重新整理系統代理",
+                                    zhHans: "刷新",
+                                    zhHant: "重新整理",
                                     en: "Refresh",
                                     ru: "Обновить",
                                     lang
                                 ))
                                 .font(.caption2.weight(.medium))
+                                .lineLimit(1)
                             }
                         }
-                        .buttonStyle(.bordered)
-                        .controlSize(.mini)
+                        .buttonStyle(PilotSubtleButtonStyle(size: .compact))
+                        .fixedSize()
+                        .help(L10n.t(
+                            zhHans: "重新读取 macOS 系统代理并重测连通性",
+                            zhHant: "重新讀取 macOS 系統代理並重測連線",
+                            en: "Re-read macOS system proxy and probe health",
+                            ru: "Перечитать системный прокси macOS и проверить связь",
+                            lang
+                        ))
                     }
 
                     VStack(alignment: .leading, spacing: 3) {
@@ -502,18 +515,51 @@ struct ProxyConfigView: View {
 
             Divider()
 
-            configFieldRow("NO_PROXY") {
-                PilotTextField(
-                    placeholder: "localhost,127.0.0.1,*.local",
-                    text: Binding(
-                        get: { appModel.config.noProxy },
-                        set: { newValue in
-                            appModel.config.noProxy = newValue
-                            appModel.scheduleSaveNoProxy()
-                        }
-                    )
-                )
+            let noProxyRuleCount = appModel.config.noProxy
+                .split(separator: ",")
+                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .filter { !$0.isEmpty }
+                .count
+
+            HStack(spacing: 6) {
+                Text("NO_PROXY")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: true, vertical: false)
+
+                Text(L10n.t(
+                    zhHans: "\(noProxyRuleCount) 条规则",
+                    zhHant: "\(noProxyRuleCount) 條規則",
+                    en: noProxyRuleCount == 1 ? "1 rule" : "\(noProxyRuleCount) rules",
+                    ru: "Правил: \(noProxyRuleCount)",
+                    lang
+                ))
+                .font(.system(size: 10.5, weight: .medium))
+                .foregroundStyle(.secondary)
+                .padding(.horizontal, 6)
+                .padding(.vertical, 2)
+                .background(Capsule().fill(Color.primary.opacity(0.06)))
+                .lineLimit(1)
+                .fixedSize(horizontal: true, vertical: false)
+
+                Spacer(minLength: 4)
+
+                Button {
+                    onOpenTab(.settings)
+                } label: {
+                    HStack(spacing: 3) {
+                        Text(L10n.t(zhHans: "编辑", zhHant: "編輯", en: "Edit", ru: "Изменить", lang))
+                            .font(.caption2.weight(.medium))
+                            .lineLimit(1)
+                        Image(systemName: "chevron.right")
+                            .font(.system(size: 8.5, weight: .semibold))
+                            .opacity(0.75)
+                    }
+                }
+                .buttonStyle(PilotSubtleButtonStyle(size: .compact))
+                .fixedSize()
             }
+            .help(appModel.config.noProxy)
         }
     }
 
@@ -524,7 +570,7 @@ struct ProxyConfigView: View {
                 .foregroundStyle(.secondary)
                 .frame(width: 50, alignment: .leading)
             if enabled, let host, !host.isEmpty, let port, (1...65535).contains(port) {
-                Text("\(ProxyConfig.formatURLHost(ProxyConfig.normalizeHost(host))):\(port)")
+                Text(verbatim: "\(ProxyConfig.formatURLHost(ProxyConfig.normalizeHost(host))):\(port)")
                     .font(.system(.caption2, design: .monospaced))
                     .foregroundStyle(.primary)
                     .lineLimit(1)
@@ -619,7 +665,7 @@ struct ProxyConfigView: View {
                 }
             }
         } label: {
-            HStack(spacing: 3) {
+            HStack(spacing: 3.5) {
                 Image(systemName: didCopyCLI ? "checkmark" : "terminal")
                     .font(.system(size: 9.5, weight: .semibold))
                 Text(
@@ -630,20 +676,14 @@ struct ProxyConfigView: View {
                 .font(.caption2.weight(.medium))
                 .lineLimit(1)
             }
-            .foregroundStyle(didCopyCLI ? Color.green : Color.secondary)
-            .padding(.horizontal, 6)
-            .padding(.vertical, 1.5)
-            .background(
-                RoundedRectangle(cornerRadius: 4, style: .continuous)
-                    .fill(didCopyCLI ? Color.green.opacity(0.12) : Color.primary.opacity(0.06))
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: 4, style: .continuous)
-                    .strokeBorder(didCopyCLI ? Color.green.opacity(0.28) : Color.primary.opacity(0.10), lineWidth: 0.5)
-            )
-            .contentShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
         }
-        .buttonStyle(.plain)
+        .buttonStyle(
+            PilotSubtleButtonStyle(
+                size: .compact,
+                tint: didCopyCLI ? .green : nil,
+                isActive: didCopyCLI
+            )
+        )
         .fixedSize()
         .help(L10n.t(
             zhHans: "复制终端 export 环境变量命令（HTTP_PROXY / HTTPS_PROXY / ALL_PROXY / NO_PROXY）用于 agy CLI",
@@ -1196,11 +1236,20 @@ struct ProxyConfigView: View {
                     .controlSize(.small)
                     .disabled(appModel.isUpdatingMcpPlugin || isBusy)
                 } else {
-                    Button(L10n.t("管理 ›", "Manage ›", lang)) {
+                    Button {
                         onOpenTab(.plugin)
+                    } label: {
+                        HStack(spacing: 3) {
+                            Text(L10n.t(zhHans: "管理", zhHant: "管理", en: "Manage", ru: "Настроить", lang))
+                                .font(.caption.weight(.medium))
+                                .lineLimit(1)
+                            Image(systemName: "chevron.right")
+                                .font(.system(size: 9, weight: .semibold))
+                                .opacity(0.75)
+                        }
                     }
-                    .buttonStyle(.bordered)
-                    .controlSize(.small)
+                    .buttonStyle(PilotSubtleButtonStyle(size: .regular))
+                    .fixedSize()
                 }
             }
         }

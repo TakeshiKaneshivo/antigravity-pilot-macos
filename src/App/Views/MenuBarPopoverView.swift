@@ -63,8 +63,8 @@ struct MenuBarPopoverView: View {
 
             PilotSegmentedControl(
                 options: [
-                    (L10n.t(zhHans: "实时控制", zhHant: "即時控制", en: "Live", ru: "Монитор", lang), PopoverTab.live),
-                    (L10n.t(zhHans: "今日脉搏", zhHant: "今日脈搏", en: "Today's Pulse", ru: "Пульс дня", lang), PopoverTab.pulse)
+                    (L10n.t(zhHans: "实时监控", zhHant: "即時監控", en: "Live", ru: "Монитор", lang), PopoverTab.live),
+                    (L10n.t(zhHans: "今日用量", zhHant: "今日用量", en: "Today", ru: "Сегодня", lang), PopoverTab.pulse)
                 ],
                 selection: $selectedTab
             )
@@ -128,68 +128,79 @@ struct MenuBarPopoverView: View {
 
     private var proxyStatusBox: some View {
         PilotRecessedBox(padding: 9) {
-            HStack(spacing: 6) {
-                Image(systemName: "network")
-                    .font(.caption)
-                    .foregroundStyle(healthColor)
-                Text("\(L10n.t("代理", "Proxy", lang)) \(effectiveHookHostPortText)")
-                    .font(.system(.caption, design: .monospaced))
-                    .lineLimit(1)
-                    .truncationMode(.middle)
+            VStack(alignment: .leading, spacing: 5) {
+                HStack(spacing: 6) {
+                    Image(systemName: "network")
+                        .font(.caption)
+                        .foregroundStyle(healthColor)
+                    Text(L10n.t(zhHans: "代理", zhHant: "代理", en: "Proxy", ru: "Прокси", lang))
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(.primary)
+                        .fixedSize(horizontal: true, vertical: false)
 
-                if appModel.config.proxyMode == .followSystem {
-                    Text(L10n.t(
-                        zhHans: "跟随系统代理",
-                        zhHant: "跟隨系統代理",
-                        en: "System",
-                        ru: "Система",
-                        lang
-                    ))
-                    .font(.system(size: 10, weight: .semibold))
-                    .foregroundStyle(.secondary)
-                    .padding(.horizontal, 6)
-                    .padding(.vertical, 2)
-                    .background(Capsule().fill(Color.primary.opacity(0.07)))
-                    .lineLimit(1)
-                    .fixedSize(horizontal: true, vertical: false)
-                } else if appModel.config.profiles.count > 1 {
-                    Menu {
-                        ForEach(appModel.config.profiles) { profile in
-                            Button {
-                                guard profile.id != appModel.config.activeProfileId else { return }
-                                appModel.config.selectProfile(id: profile.id)
-                                appModel.savePreferencesOnly()
-                                appModel.checkProxyHealth()
-                            } label: {
-                                HStack {
-                                    Text(profile.name)
-                                    if profile.id == appModel.config.activeProfileId {
-                                        Image(systemName: "checkmark")
-                                    }
-                                }
-                            }
-                        }
-                    } label: {
-                        HStack(spacing: 3) {
-                            Text(activeProfile?.name ?? "Default")
-                                .font(.system(size: 10, weight: .medium))
-                                .lineLimit(1)
-                                .truncationMode(.tail)
-                            Image(systemName: "chevron.up.chevron.down")
-                                .font(.system(size: 8, weight: .semibold))
-                        }
+                    if appModel.config.proxyMode == .followSystem {
+                        Text(L10n.t(
+                            zhHans: "跟随系统",
+                            zhHant: "跟隨系統",
+                            en: "System",
+                            ru: "Система",
+                            lang
+                        ))
+                        .font(.system(size: 10, weight: .semibold))
                         .foregroundStyle(.secondary)
                         .padding(.horizontal, 6)
                         .padding(.vertical, 2)
                         .background(Capsule().fill(Color.primary.opacity(0.07)))
-                        .frame(maxWidth: 88)
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
+                    } else if appModel.config.profiles.count > 1 {
+                        Menu {
+                            ForEach(appModel.config.profiles) { profile in
+                                Button {
+                                    guard profile.id != appModel.config.activeProfileId else { return }
+                                    appModel.config.selectProfile(id: profile.id)
+                                    appModel.savePreferencesOnly()
+                                    appModel.checkProxyHealth()
+                                } label: {
+                                    HStack {
+                                        Text(profile.name)
+                                        if profile.id == appModel.config.activeProfileId {
+                                            Image(systemName: "checkmark")
+                                        }
+                                    }
+                                }
+                            }
+                        } label: {
+                            HStack(spacing: 3) {
+                                Text(activeProfile?.name ?? "Default")
+                                    .font(.system(size: 10, weight: .medium))
+                                    .lineLimit(1)
+                                    .truncationMode(.tail)
+                                Image(systemName: "chevron.up.chevron.down")
+                                    .font(.system(size: 8, weight: .semibold))
+                            }
+                            .foregroundStyle(.secondary)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(Capsule().fill(Color.primary.opacity(0.07)))
+                            .frame(maxWidth: 112)
+                        }
+                        .menuStyle(.borderlessButton)
+                        .menuIndicator(.hidden)
+                        .fixedSize()
                     }
-                    .menuStyle(.borderlessButton)
-                    .fixedSize()
+
+                    Spacer(minLength: 6)
+                    PilotStatusPill(text: appModel.healthReport.summaryTitle, color: healthColor)
+                        .fixedSize(horizontal: true, vertical: false)
                 }
 
-                Spacer(minLength: 4)
-                PilotStatusPill(text: appModel.healthReport.summaryTitle, color: healthColor)
+                Text(verbatim: effectiveHookHostPortText)
+                    .font(.system(.caption, design: .monospaced))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                    .padding(.leading, 18)
             }
         }
     }

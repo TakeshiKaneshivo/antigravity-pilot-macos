@@ -46,7 +46,7 @@ struct MonitorDashboardView: View {
     @ObservedObject var monitorStore: MonitorStore
 
     @State private var expandedPoolIds: Set<String> = []
-    @State private var isBreakdownExpanded = false
+    @State private var isBreakdownExpanded = true
     @State private var isModelTracesExpanded = false
     @State private var isStepsExpanded = false
     @State private var showAllSteps = false
@@ -57,40 +57,59 @@ struct MonitorDashboardView: View {
     }
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 8) {
-                headerStrip
+        GeometryReader { viewport in
+            ScrollView {
+                VStack(alignment: .leading, spacing: 12) {
+                    if let err = monitorStore.lastLiveError {
+                        headerStrip
+                        PilotCard(padding: 11, accentTint: .orange) {
+                            HStack(spacing: 8) {
+                                Image(systemName: "exclamationmark.triangle.fill")
+                                    .foregroundStyle(.orange)
+                                Text(L10n.t(
+                                    zhHans: "本地监控刷新异常：\(err)",
+                                    zhHant: "本機監控重新整理異常：\(err)",
+                                    en: "Local monitor refresh error: \(err)",
+                                    ru: "Ошибка обновления монитора: \(err)",
+                                    lang
+                                ))
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                    }
 
-                if let err = monitorStore.lastLiveError {
-                    PilotCard(padding: 11, accentTint: .orange) {
-                        HStack(spacing: 8) {
-                            Image(systemName: "exclamationmark.triangle.fill")
-                                .foregroundStyle(.orange)
-                            Text(L10n.t(
-                                zhHans: "本地监控刷新异常：\(err)",
-                                zhHant: "本機監控重新整理異常：\(err)",
-                                en: "Local monitor refresh error: \(err)",
-                                ru: "Ошибка обновления монитора: \(err)",
-                                lang
-                            ))
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
+                    if monitorStore.liveHub == nil {
+                        if monitorStore.lastLiveError == nil {
+                            headerStrip
+                        }
+                        emptyRunningState
+                    } else {
+                        VStack(alignment: .leading, spacing: 0) {
+                            if monitorStore.lastLiveError == nil {
+                                headerStrip
+                                    .padding(.bottom, 10)
+                            }
+                            contextCard
+                            Spacer(minLength: 12)
+                            quotaSection
+                        }
+                        .frame(
+                            minHeight: monitorStore.lastLiveError == nil
+                                ? max(0, viewport.size.height - 22)
+                                : nil,
+                            alignment: .top
+                        )
+
+                        if let ctx = monitorStore.activeContext, !ctx.recentSteps.isEmpty {
+                            stepsCard(ctx)
                         }
                     }
                 }
-
-                if monitorStore.liveHub == nil {
-                    emptyRunningState
-                } else {
-                    contextCard
-                    quotaSection
-                    if let ctx = monitorStore.activeContext, !ctx.recentSteps.isEmpty {
-                        stepsCard(ctx)
-                    }
-                }
+                .padding(.horizontal, 22)
+                .padding(.top, 10)
+                .padding(.bottom, 12)
             }
-            .padding(.horizontal, 22)
-            .padding(.vertical, 10)
         }
     }
 
@@ -160,34 +179,22 @@ struct MonitorDashboardView: View {
                 }
             }
 
-            Button {
+            PilotPrivacyToggleButton(
+                scope: .monitor,
+                isPrivacyMasked: isPrivacyMasked
+            ) {
                 appModel.config.privacyMaskEnabled.toggle()
                 appModel.savePreferencesOnly()
-            } label: {
-                Image(systemName: isPrivacyMasked ? "eye.slash.fill" : "eye")
-                    .font(.caption)
             }
-            .buttonStyle(.bordered)
-            .controlSize(.small)
-            .tint(isPrivacyMasked ? .accentColor : nil)
-            .keyboardShortcut("m", modifiers: [.command, .shift])
-            .help(L10n.t(
-                zhHans: "切换隐私脱敏 (⌘⇧M)",
-                zhHant: "切換隱私遮罩 (⌘⇧M)",
-                en: "Toggle privacy mask (⌘⇧M)",
-                ru: "Маскировка данных (⌘⇧M)",
-                lang
-            ))
 
             Button {
                 monitorStore.refreshLive(force: true)
             } label: {
                 Image(systemName: "arrow.clockwise")
-                    .font(.caption)
+                    .font(.system(size: 11.5, weight: .medium))
                     .applyPulseSymbolEffect(monitorStore.isRefreshingLive)
             }
-            .buttonStyle(.bordered)
-            .controlSize(.small)
+            .buttonStyle(PilotSubtleButtonStyle(size: .icon))
             .help(L10n.t("刷新实时监控", "Refresh live monitor", lang))
         }
     }
@@ -247,8 +254,8 @@ struct MonitorDashboardView: View {
     }
 
     private var contextCard: some View {
-        PilotCard(padding: 11) {
-            VStack(alignment: .leading, spacing: 7) {
+        PilotCard(padding: 12) {
+            VStack(alignment: .leading, spacing: 8) {
                 HStack(spacing: 8) {
                     Label(L10n.t("当前会话上下文", "Active Session Context", lang), systemImage: "cpu")
                         .font(.subheadline.weight(.semibold))
@@ -310,11 +317,11 @@ struct MonitorDashboardView: View {
                         PilotRingGauge(
                             fraction: ctx.usageFraction,
                             tint: contextTint(ctx.usageFraction),
-                            size: 60,
-                            lineWidth: 6
+                            size: 54,
+                            lineWidth: 5.5
                         )
 
-                        VStack(alignment: .leading, spacing: 6) {
+                        VStack(alignment: .leading, spacing: 5) {
                             HStack {
                                 Text(ctx.modelDisplayName)
                                     .font(.callout.weight(.semibold))
@@ -527,25 +534,35 @@ struct MonitorDashboardView: View {
             .buttonStyle(.plain)
 
             if isBreakdownExpanded {
-                LazyVGrid(columns: [GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10)], spacing: 5) {
+                LazyVGrid(
+                    columns: [
+                        GridItem(.flexible(), spacing: 12),
+                        GridItem(.flexible(), spacing: 12),
+                        GridItem(.flexible(), spacing: 12)
+                    ],
+                    spacing: 3.5
+                ) {
                     ForEach(items) { item in
-                        HStack(spacing: 6) {
+                        HStack(spacing: 5) {
                             Circle()
                                 .fill(palette[item.category.colorIndex % palette.count])
-                                .frame(width: 6.5, height: 6.5)
+                                .frame(width: 6, height: 6)
                             Text(item.category.localizedTitle(lang))
                                 .font(.caption2)
                                 .foregroundStyle(.secondary)
                                 .lineLimit(1)
-                            Spacer(minLength: 4)
+                                .minimumScaleFactor(0.88)
+                            Spacer(minLength: 3)
                             Text("\(TokenFormatting.compactTokens(item.tokens)) · \(Int((item.fraction * 100).rounded()))%")
                                 .font(.system(.caption2, design: .rounded).weight(.medium))
                                 .monospacedDigit()
                                 .foregroundStyle(.primary)
+                                .lineLimit(1)
+                                .fixedSize(horizontal: true, vertical: false)
                         }
                     }
                 }
-                .padding(.top, 2)
+                .padding(.top, 1)
             }
         }
         .padding(.top, 0)
@@ -647,7 +664,7 @@ struct MonitorDashboardView: View {
     }
 
     private func compactMetricTile(title: String, value: String, subtitle: String? = nil) -> some View {
-        PilotRecessedBox(padding: 6) {
+        PilotRecessedBox(padding: 5) {
             VStack(alignment: .leading, spacing: 2) {
                 Text(title)
                     .font(.caption2)
@@ -683,8 +700,8 @@ struct MonitorDashboardView: View {
     }
 
     private var quotaSection: some View {
-        PilotCard(padding: 11) {
-            VStack(alignment: .leading, spacing: 7) {
+        PilotCard(padding: 12) {
+            VStack(alignment: .leading, spacing: 8) {
                 HStack {
                     Label(
                         L10n.t(
@@ -706,7 +723,7 @@ struct MonitorDashboardView: View {
                         .foregroundStyle(.secondary)
                         .padding(.vertical, 6)
                 } else {
-                    VStack(spacing: 6) {
+                    VStack(spacing: 7) {
                         ForEach(monitorStore.quotaPools) { pool in
                             quotaPoolCard(pool)
                         }
@@ -720,8 +737,8 @@ struct MonitorDashboardView: View {
         let isExpanded = expandedPoolIds.contains(pool.id)
         let tint: Color = pool.remainingPercent <= 15 ? .red : (pool.remainingPercent <= 35 ? .orange : .green)
 
-        return PilotRecessedBox(padding: 8) {
-            VStack(alignment: .leading, spacing: 5) {
+        return PilotRecessedBox(padding: 9) {
+            VStack(alignment: .leading, spacing: 6) {
                 HStack {
                     Text(pool.title)
                         .font(.callout.weight(.medium))

@@ -67,13 +67,13 @@ A **zero-intrusion**, 100% native macOS companion for Antigravity. Route Antigra
 
 ## Key Features
 
-- **No-TUN Local Proxy & 0.1s Hot-Update**: Routes Antigravity through your local SOCKS5/HTTP proxy via an isolated copy (7 presets, IPv4/IPv6, `NO_PROXY` LAN bypass), with instant port edits without rebuilding.
-- **3-Stage Health Check & Conflict Guard**: Live probe for TCP reachability, SOCKS5 handshake, and `generate_204` latency; validates the proxy before prompting and gracefully quitting running instances.
-- **100% Native Live Monitor**: Tracks context breakdown & step hierarchy, TTFT, generation speed, and dual-window (`5h` / `7d`) quota pools with Auto-Latest or pinned sessions.
-- **Usage Heatmap, Efficiency & Cost Ranking**: 20-week heatmap, 14-day trend, Desktop + CLI attribution, cache savings & `>200K` tiered premium analysis, and Cost (`$`) / Token ranking across Model / Project / Session views (synced with 4 Morandi palettes to the in-app dashboard).
-- **Long-Task Guardian & System Notifications**: 4 independent toggles in **Settings** (all on by default): automatic IOKit idle-sleep prevention while sessions run (display may sleep), task complete/error, input/approval needed, and quota pool recovery alerts via instant `hooks.json` + polling fallback.
-- **Menu Bar Companion & In-App Plugin**: Minimizes to the menu bar (customizable spinner, context, and `5h`/`7d` quota), sends native update alerts, and embeds a 0-token in-app dashboard.
-- **In-App Auto-Update & 4 Languages**: Direct/proxy SHA-256 self-updates, 3 copy icon styles (Badged / Original / Pilot), and 4-language UI (`简体中文` / `繁體中文` / `English` / `Русский`).
+- **No-TUN Local Proxy & 0.1s Hot-Update**: Defaults to **Follow macOS System Proxy** (`SCDynamicStore`), and also supports manual multi-profile presets (7 built-in presets), RFC 1929 SOCKS5 username/password auth (Keychain-backed), shell proxy conflict detection, inline `agy` CLI proxy export copy, IPv4/IPv6, and `NO_PROXY` LAN bypass—with instant port/profile changes without rebuilding.
+- **3-Stage Health Check & Conflict Guard**: Live probe for TCP reachability, SOCKS5 handshake (including RFC 1929 auth), and `generate_204` latency; validates the proxy before prompting and gracefully quitting running instances.
+- **100% Native Live Monitor & Privacy Masking**: Expands Context Breakdown by default and tracks the `>200K` tier mark, compaction count, multi-model traces, step filters (anomalies / low cache / `>200K`), TTFT, generation speed, and dual-window (`5h` / `7d`) quota pools, with global privacy masking (`⇧⌘M`).
+- **Usage Heatmap, Deep Telemetry & Cost Ranking**: 20-week heatmap, 14-day trend & 24h hourly rhythm toggle, Agent tool-call matrix (`tool_calls`), Project workspace drilldown, and Desktop + `agy` CLI + Gemini CLI source filtering with cache savings and `>200K` tiered premium analysis (synced with 4 Morandi palettes to the in-app dashboard).
+- **Long-Task Guardian & Smart Notifications**: 6 independent toggles in **Settings**: IOKit idle-sleep prevention while running (display may sleep), task complete/error (with 3-layer Subagent/Swarm child-task filtering), input/approval needed, quota pool recovery, and low-quota (`≤20%`) alert enabled by default, plus opt-in high-context alert (`≥80%` / `>200K`, off by default) via instant `hooks.json` + polling fallback.
+- **Dual-View Menu Bar & In-App Plugin**: Minimizes to the menu bar with GUI-clickable **Live / Today** views (profile quick-switch, today's cache hit rate, 24h mini rhythm), native update alerts, and an embedded 0-token in-app dashboard.
+- **Safe Maintenance & 4 Languages**: Allowlisted Trash-based cache cleanup with one-click restore, config backup/restore, redacted diagnostics export, direct/proxy SHA-256 self-updates, 3 copy icon styles (Badged / Original / Pilot), and 4-language UI (`简体中文` / `繁體中文` / `English` / `Русский`).
 
 ---
 
@@ -109,22 +109,29 @@ A **zero-intrusion**, 100% native macOS companion for Antigravity. Route Antigra
 curl -fsSL https://raw.githubusercontent.com/TakeshiKaneshivo/antigravity-pilot-macos/main/install.sh | bash
 ```
 
-**Option B: Manual DMG download**
+**Option B: Homebrew Cask**
+
+```bash
+brew tap TakeshiKaneshivo/antigravity-pilot-macos https://github.com/TakeshiKaneshivo/antigravity-pilot-macos
+brew install --cask antigravity-pilot
+```
+
+**Option C: Manual DMG download**
 
 Download `Antigravity-Pilot-v0.2.3-macOS13-universal.dmg` from [Releases](https://github.com/TakeshiKaneshivo/antigravity-pilot-macos/releases) (or see [Build from Source & Local Test](#build-from-source--local-test)), open the DMG, and drag `Antigravity Pilot.app` into `Applications`.
 
-> **Note**: Because the app is ad-hoc signed, if macOS reports **"is damaged and can't be opened"** or **"cannot be verified"** after a browser download, use Option A or clear quarantine in Terminal:
+> **Note**: Because the app is ad-hoc signed, if macOS reports **"is damaged and can't be opened"** or **"cannot be verified"** after a browser download, use Option A / B or clear quarantine in Terminal:
 >
 > ```bash
 > xattr -cr "/Applications/Antigravity Pilot.app"
 > ```
 
-### Step 2: Pick a Proxy Preset and Launch
+### Step 2: Configure Proxy and Launch
 
 Open `/Applications/Antigravity Pilot.app` to access five native tabs: **Proxy Overview**, **Live Monitor**, **Usage & Billing**, **In-App Plugin**, and **Settings**.
 
-1. Under **Core Proxy Settings → Presets**, pick your proxy client (`Clash 7890`, `Verge 7897`, `Clash 7891`, `Surge 6153`, `v2ray 10808`, `Sing-box 12334`, or `SOCKS 1080`), or enter a custom Host, SOCKS5 port, and ENV scheme/port.
-2. Once the 3-stage health chain turns green, click **Build & Launch** (or **Save & Quick Launch** when a matching copy exists) at the **top-right** of the hero card.
+1. **Follow System Proxy** is enabled by default (automatically reads active macOS SOCKS5/HTTP proxy settings). To configure custom ports or auth, switch to **Manual**, choose or create a **Profile** / **Preset** (`Clash 7890`, `Verge 7897`, `Clash 7891`, `Surge 6153`, `v2ray 10808`, `Sing-box 12334`, or `SOCKS 1080`), and optionally add SOCKS5 username/password credentials (stored in macOS Keychain).
+2. Once the 3-stage health chain turns green, click **Build & Launch** (or **Save & Quick Launch** when a matching copy exists) at the **top-right** of the hero card. To use the same proxy with `agy` CLI in Terminal, click **Copy CLI** inside the bottom address strip of **Core Proxy Settings**.
 
 ### Step 3: Single-Icon Dock Launch & Menu Bar Companion
 
@@ -145,6 +152,10 @@ Open `/Applications/Antigravity Pilot.app` to access five native tabs: **Proxy O
 
 - **Updating Antigravity Pilot**: Click the version badge at the bottom of the sidebar to check GitHub Releases, download the DMG over direct/proxy routes, verify SHA-256, and update in place.
 - **Updating Original `/Applications/Antigravity.app`**: The copy disables Squirrel's failing updater; instead, Pilot checks Google's feed over your proxy. Click **Update & Rebuild** to verify SHA-512 + Google's signature and atomically update & rebuild; Pilot also sends native macOS notifications whenever the original app updates.
+
+### Cache Cleanup, Config Backup & Diagnostics
+
+- Under **Settings → Channel Summary & Maintenance**, you can run **Clean Cache** (moves strictly allowlisted stateless caches to macOS Trash with one-click restore), **Backup & Restore** (`config.json` + `custom_pricing.json`, excluding Keychain secrets), and **Export Diagnostics** (redacted paths & privacy fields).
 
 ### Stop Background Processes
 
@@ -171,11 +182,11 @@ rm -rf "$HOME/.gemini/config/plugins/antigravity-pilot"
 ## How It Works
 
 1. **Zero-Intrusion Isolated Copy**: `/Applications/Antigravity.app` uses Hardened Runtime and blocks external dylib injection, so Pilot keeps it read-only and creates an isolated user-space runtime copy with merged entitlements and local ad-hoc re-signing.
-2. **Three-Channel No-TUN Proxy**: `libantigravity_proxy.dylib` (`__DATA,__interpose` + `198.18.0.0/15` FakeIP over SOCKS5), Go/Node env vars, and primary Chromium `--proxy-server` flags work together while bypassing LAN CIDRs via `NO_PROXY`.
-3. **0.1s Hot-Update & Single Dock Icon**: `AntigravityProxyLauncher` reads external `proxy.env` and replaces itself via `execv()`, so port edits only rewrite config without re-signing, while source SHA-256 hashes prevent false rebuilds after ad-hoc `codesign`.
-4. **Native Live Telemetry**: Discovers `~/.gemini/antigravity/daemon/hub_*.json` and queries proxy-free loopback Connect-RPC for context usage, performance metrics, and shared quota pools.
-5. **Incremental Usage & Cost Estimates**: Incrementally scans Desktop + CLI session logs into `usage_cache.json` by `size + mtime` and computes API costs, cache savings, and `>200K` tiered premiums via auto-synced `pricing-catalog.json` (overridable via `custom_pricing.json`).
-6. **Official In-App Dashboard, Hooks & ASAR Sync**: Serves a zero-JS, 0-token-refresh dashboard via official MCP Apps (SEP-1865) alongside native lifecycle `hooks.json` for instant task alerts, and updates `app.asar` + `ElectronAsarIntegrity` with 4-byte Chromium Pickle alignment when applying the Pilot icon.
+2. **Three-Channel No-TUN Proxy**: `libantigravity_proxy.dylib` (`__DATA,__interpose` + `198.18.0.0/15` FakeIP over SOCKS5 with RFC 1929 auth and redacted logs), Go/Node env vars, and primary Chromium `--proxy-server` flags work together, supporting Follow macOS System Proxy (`SCDynamicStore`) while bypassing LAN CIDRs via `NO_PROXY`.
+3. **0.1s Hot-Update & Single Dock Icon**: `AntigravityProxyLauncher` reads external `proxy.env` (locked to `0600` permissions when auth credentials are present) and replaces itself via `execv()`, so port or profile edits only rewrite config without re-signing, while source SHA-256 hashes prevent false rebuilds after ad-hoc `codesign`.
+4. **Native Live Telemetry**: Discovers `~/.gemini/antigravity/daemon/hub_*.json` and queries proxy-free loopback Connect-RPC for context usage, performance metrics, multi-model traces, and shared quota pools.
+5. **Incremental Usage & Cost Estimates**: Incrementally scans Desktop + `agy` CLI + Gemini CLI session logs read-only into `usage_cache.json` (v5, including 24h hourly rhythm and `tool_calls`) by `size + mtime` and computes API costs, cache savings, and `>200K` tiered premiums via auto-synced `pricing-catalog.json` (overridable via `custom_pricing.json`).
+6. **Official In-App Dashboard, Hooks & ASAR Sync**: Serves a zero-JS, 0-token-refresh dashboard via official MCP Apps (SEP-1865) alongside native lifecycle `hooks.json` for instant task alerts (filtering Subagent/Swarm child completions via conversation hierarchy & running-child checks), and updates `app.asar` + `ElectronAsarIntegrity` with 4-byte Chromium Pickle alignment when applying the Pilot icon.
 
 ---
 
@@ -208,7 +219,7 @@ Outputs: `build/Antigravity Pilot.app`, `build/Antigravity-Pilot-v0.2.3-macOS13-
 "build/Antigravity Pilot.app/Contents/MacOS/AntigravityProxyBuilder" --smoke-test
 python3 tests/test_mcp_server.py
 
-# Verify FakeIP allocation and SOCKS5 ATYP=0x03 domain forwarding (two terminals)
+# Verify FakeIP allocation and SOCKS5 ATYP=0x03 domain forwarding (two terminals; supports optional --auth user:pass for RFC 1929)
 ./tests/socks5_capture.py 18081
 AG_PROXY=socks5://127.0.0.1:18081 AG_PROXY_LOG=1 \
   DYLD_INSERT_LIBRARIES="$PWD/build/libantigravity_proxy.dylib" \
@@ -232,7 +243,7 @@ When working properly, the capture server prints `captured login.example.test:44
 
 ## Limitations
 
-- The dylib hook only intercepts TCP `connect()` (not UDP/QUIC) and currently supports unauthenticated SOCKS5 proxies.
+- The dylib hook only intercepts TCP `connect()` (not UDP/QUIC); SOCKS5 supports no-auth and RFC 1929 username/password auth (other auth methods like GSSAPI are not supported).
 - Numeric IP addresses (e.g. `127.0.0.1` or `[::1]`) or `localhost` are recommended for the proxy host.
 - Historical billing figures are estimates based on public API pricing (overridable via `~/Library/Application Support/Antigravity Pilot/custom_pricing.json`), not actual subscription charges.
 - `Antigravity Pilot.app` is ad-hoc signed; Developer ID signing and notarization are recommended for public distribution.

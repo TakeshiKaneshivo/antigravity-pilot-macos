@@ -384,34 +384,22 @@ struct UsageHeatmapView: View {
                 lang
             ))
 
-            Button {
+            PilotPrivacyToggleButton(
+                scope: .usage,
+                isPrivacyMasked: isPrivacyMasked
+            ) {
                 appModel.config.privacyMaskEnabled.toggle()
                 appModel.savePreferencesOnly()
-            } label: {
-                Image(systemName: isPrivacyMasked ? "eye.slash.fill" : "eye")
-                    .font(.caption)
             }
-            .buttonStyle(.bordered)
-            .controlSize(.small)
-            .tint(isPrivacyMasked ? .accentColor : nil)
-            .keyboardShortcut("m", modifiers: [.command, .shift])
-            .help(L10n.t(
-                zhHans: "切换隐私脱敏 (⌘⇧M)",
-                zhHant: "切換隱私遮罩 (⌘⇧M)",
-                en: "Toggle privacy mask (⌘⇧M)",
-                ru: "Маскировка данных (⌘⇧M)",
-                lang
-            ))
 
             Button {
                 monitorStore.refreshHistory()
             } label: {
                 Image(systemName: "arrow.clockwise")
-                    .font(.caption)
+                    .font(.system(size: 11.5, weight: .medium))
                     .applyPulseSymbolEffect(monitorStore.isRefreshingHistory)
             }
-            .buttonStyle(.bordered)
-            .controlSize(.small)
+            .buttonStyle(PilotSubtleButtonStyle(size: .icon))
             .disabled(monitorStore.isRefreshingHistory)
             .help(L10n.t("重新扫描会话用量", "Rescan session transcripts", lang))
         }

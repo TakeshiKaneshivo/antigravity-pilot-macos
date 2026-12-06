@@ -52,6 +52,7 @@ final class BuilderAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegat
     private var statusBarController: StatusBarController?
     private weak var mainWindow: NSWindow?
     private var mainWindowMouseDownMonitor: Any?
+    private var hasClearedInitialWindowFocus = false
     private var cancellables = Set<AnyCancellable>()
     private var lastConsumedHookEpoch: Double = Date().timeIntervalSince1970
     private var lastReopenOpenedMainWindowAt: Date?
@@ -405,10 +406,21 @@ final class BuilderAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegat
             window.titlebarAppearsTransparent = true
             window.isMovableByWindowBackground = true
             window.isReleasedWhenClosed = false
+            window.initialFirstResponder = nil
             installMainWindowFocusDismissMonitorIfNeeded()
+            clearAutomaticTextFieldFocus(in: window)
             return window
         }
         return nil
+    }
+
+    private func clearAutomaticTextFieldFocus(in window: NSWindow) {
+        DispatchQueue.main.async { [weak window] in
+            guard let window else { return }
+            if window.firstResponder is NSTextView || window.firstResponder is NSTextField {
+                window.makeFirstResponder(nil)
+            }
+        }
     }
 
     private func installMainWindowFocusDismissMonitorIfNeeded() {
@@ -476,10 +488,17 @@ final class BuilderAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegat
     }
 
     func windowDidBecomeKey(_ notification: Notification) {
+        if !hasClearedInitialWindowFocus {
+            hasClearedInitialWindowFocus = true
+            if let window = (notification.object as? NSWindow) ?? mainWindow {
+                clearAutomaticTextFieldFocus(in: window)
+            }
+        }
         triggerDueUpdateChecks()
     }
 
     func showMainWindow() {
+        let wasVisible = mainWindow?.isVisible == true && mainWindow?.isMiniaturized == false
         NSApp.setActivationPolicy(.regular)
         statusBarController?.closePopover()
         monitorStore.setInteractiveVisible(true)
@@ -495,6 +514,9 @@ final class BuilderAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegat
                 window.deminiaturize(nil)
             }
             window.makeKeyAndOrderFront(nil)
+            if !wasVisible {
+                clearAutomaticTextFieldFocus(in: window)
+            }
         }
         NSApp.activate(ignoringOtherApps: true)
     }

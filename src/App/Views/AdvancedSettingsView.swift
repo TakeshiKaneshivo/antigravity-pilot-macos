@@ -954,7 +954,7 @@ struct AdvancedSettingsView: View {
                             )
                         }
 
-                        Text("socks5 :\(appModel.config.hookPort)")
+                        Text(verbatim: "socks5 :\(appModel.config.hookPort)")
                             .font(.system(.caption, design: .monospaced))
                             .foregroundStyle(.secondary)
 

@@ -1072,3 +1072,311 @@ enum PilotMorandiPalette {
         ]
     }
 }
+
+struct PilotSubtleButtonStyle: ButtonStyle {
+    enum Size {
+        case compact
+        case regular
+        case icon
+    }
+
+    var size: Size = .compact
+    var tint: Color? = nil
+    var isActive: Bool = false
+
+    func makeBody(configuration: Configuration) -> some View {
+        PilotSubtleButtonBody(
+            configuration: configuration,
+            size: size,
+            tint: tint,
+            isActive: isActive
+        )
+    }
+}
+
+private struct PilotSubtleButtonBody: View {
+    let configuration: ButtonStyle.Configuration
+    let size: PilotSubtleButtonStyle.Size
+    let tint: Color?
+    let isActive: Bool
+
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.isEnabled) private var isEnabled
+    @State private var isHovering = false
+
+    private var cornerRadius: CGFloat {
+        switch size {
+        case .compact, .icon:
+            return 6
+        case .regular:
+            return 7
+        }
+    }
+
+    private var foregroundColor: Color {
+        if isActive {
+            return tint ?? Color.accentColor
+        }
+        if let tint {
+            return tint
+        }
+        return isHovering ? .primary : .secondary
+    }
+
+    private var fillColor: Color {
+        let isDark = colorScheme == .dark
+        let isPressed = configuration.isPressed
+        if isActive || tint != nil {
+            let baseTint = tint ?? Color.accentColor
+            return baseTint.opacity(isPressed ? 0.22 : (isHovering ? 0.17 : 0.12))
+        }
+        return Color.primary.opacity(
+            isPressed ? (isDark ? 0.16 : 0.11)
+                : (isHovering ? (isDark ? 0.12 : 0.085) : (isDark ? 0.075 : 0.05))
+        )
+    }
+
+    private var strokeColor: Color {
+        let isDark = colorScheme == .dark
+        if isActive || tint != nil {
+            let baseTint = tint ?? Color.accentColor
+            return baseTint.opacity(isHovering ? 0.42 : 0.28)
+        }
+        return Color.primary.opacity(
+            isHovering ? (isDark ? 0.20 : 0.14) : (isDark ? 0.12 : 0.085)
+        )
+    }
+
+    var body: some View {
+        sizedLabel
+            .foregroundStyle(foregroundColor)
+            .background(
+                RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                    .fill(fillColor)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                    .strokeBorder(strokeColor, lineWidth: 0.75)
+            )
+            .contentShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
+            .scaleEffect(configuration.isPressed ? 0.97 : 1.0)
+            .opacity(isEnabled ? 1.0 : 0.48)
+            .animation(.easeOut(duration: 0.12), value: isHovering)
+            .animation(.easeOut(duration: 0.08), value: configuration.isPressed)
+            .onHover { hovering in
+                isHovering = hovering
+            }
+    }
+
+    @ViewBuilder
+    private var sizedLabel: some View {
+        switch size {
+        case .compact:
+            configuration.label
+                .padding(.horizontal, 7)
+                .padding(.vertical, 3)
+        case .regular:
+            configuration.label
+                .padding(.horizontal, 9)
+                .padding(.vertical, 4)
+        case .icon:
+            configuration.label
+                .frame(width: 24, height: 22)
+        }
+    }
+}
+
+private final class FlippedHoverAnchorNSView: NSView {
+    override var isFlipped: Bool { true }
+}
+
+struct PilotHoverPopoverAnchor<PopoverContent: View>: NSViewRepresentable {
+    let isPresented: Bool
+    @ViewBuilder let content: () -> PopoverContent
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator()
+    }
+
+    func makeNSView(context: Context) -> NSView {
+        let view = FlippedHoverAnchorNSView(frame: .zero)
+        view.wantsLayer = false
+        return view
+    }
+
+    func updateNSView(_ nsView: NSView, context: Context) {
+        let popover = context.coordinator.popover
+        if let hostingController = context.coordinator.hostingController {
+            hostingController.rootView = content()
+        }
+
+        if isPresented {
+            if context.coordinator.hostingController == nil {
+                let hc = NSHostingController(rootView: content())
+                context.coordinator.hostingController = hc
+                popover.contentViewController = hc
+                popover.behavior = .applicationDefined
+                popover.animates = true
+            }
+            if !popover.isShown, nsView.window != nil {
+                popover.show(relativeTo: nsView.bounds, of: nsView, preferredEdge: .maxY)
+            }
+        } else if popover.isShown {
+            popover.close()
+        }
+    }
+
+    static func dismantleNSView(_ nsView: NSView, coordinator: Coordinator) {
+        if coordinator.popover.isShown {
+            coordinator.popover.close()
+        }
+        coordinator.hostingController = nil
+    }
+
+    final class Coordinator {
+        let popover = NSPopover()
+        var hostingController: NSHostingController<PopoverContent>?
+    }
+}
+
+struct PilotPrivacyToggleButton: View {
+    enum Scope {
+        case monitor
+        case usage
+    }
+
+    let scope: Scope
+    let isPrivacyMasked: Bool
+    let onToggle: () -> Void
+
+    @Environment(\.appLanguage) private var lang
+    @State private var showHoverPopover = false
+    @State private var hoverTask: Task<Void, Never>?
+
+    var body: some View {
+        Button(action: onToggle) {
+            Image(systemName: isPrivacyMasked ? "eye.slash.fill" : "eye")
+                .font(.system(size: 11.5, weight: .medium))
+        }
+        .buttonStyle(
+            PilotSubtleButtonStyle(
+                size: .icon,
+                tint: isPrivacyMasked ? .accentColor : nil,
+                isActive: isPrivacyMasked
+            )
+        )
+        .keyboardShortcut("m", modifiers: [.command, .shift])
+        .onHover { hovering in
+            hoverTask?.cancel()
+            hoverTask = Task { @MainActor in
+                try? await Task.sleep(nanoseconds: hovering ? 200_000_000 : 120_000_000)
+                guard !Task.isCancelled else { return }
+                showHoverPopover = hovering
+            }
+        }
+        .onDisappear {
+            hoverTask?.cancel()
+            hoverTask = nil
+            showHoverPopover = false
+        }
+        .overlay(
+            PilotHoverPopoverAnchor(isPresented: showHoverPopover) {
+                popoverBody
+            }
+            .allowsHitTesting(false)
+        )
+    }
+
+    private var popoverBody: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 6) {
+                Image(systemName: isPrivacyMasked ? "eye.slash.fill" : "eye")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(isPrivacyMasked ? Color.accentColor : Color.secondary)
+                Text(L10n.t(
+                    zhHans: "隐私脱敏",
+                    zhHant: "隱私遮罩",
+                    en: "Privacy Mask",
+                    ru: "Приватность",
+                    lang
+                ))
+                .font(.callout.weight(.semibold))
+
+                Spacer(minLength: 6)
+
+                Text(
+                    isPrivacyMasked
+                        ? L10n.t(zhHans: "已开启", zhHant: "已開啟", en: "On", ru: "Вкл.", lang)
+                        : L10n.t(zhHans: "未开启", zhHant: "未開啟", en: "Off", ru: "Выкл.", lang)
+                )
+                .font(.system(size: 10, weight: .semibold))
+                .foregroundStyle(isPrivacyMasked ? Color.accentColor : Color.secondary)
+                .padding(.horizontal, 6)
+                .padding(.vertical, 2)
+                .background(
+                    Capsule()
+                        .fill((isPrivacyMasked ? Color.accentColor : Color.secondary).opacity(0.13))
+                )
+            }
+
+            Text(scopeDescription)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+
+            Divider()
+
+            HStack(spacing: 6) {
+                Text(L10n.t(
+                    zhHans: "点击切换",
+                    zhHant: "點擊切換",
+                    en: "Click to toggle",
+                    ru: "Нажмите для переключения",
+                    lang
+                ))
+                .font(.caption2)
+                .foregroundStyle(.tertiary)
+
+                Spacer(minLength: 4)
+
+                Text("⇧⌘M")
+                    .font(.system(size: 10, weight: .medium, design: .monospaced))
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 5)
+                    .padding(.vertical, 1.5)
+                    .background(
+                        RoundedRectangle(cornerRadius: 4, style: .continuous)
+                            .fill(Color.primary.opacity(0.07))
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 4, style: .continuous)
+                            .strokeBorder(Color.primary.opacity(0.10), lineWidth: 0.5)
+                    )
+            }
+        }
+        .padding(11)
+        .frame(width: 248, alignment: .leading)
+        .fixedSize()
+    }
+
+    private var scopeDescription: String {
+        switch scope {
+        case .monitor:
+            return L10n.t(
+                zhHans: "开启后自动隐藏账号邮箱、当前会话标题与工作区名称，并同步至用量页、菜单栏与通知，适合截图或录屏。",
+                zhHant: "開啟後自動隱藏帳號信箱、目前工作階段標題與工作區名稱，並同步至用量頁、選單列與通知，適合截圖或錄影。",
+                en: "Masks account email, session titles, and workspaces across Usage, the menu bar, and notifications for screenshots.",
+                ru: "Скрывает email, названия сессий и проектов на экране использования, в меню и уведомлениях — удобно для скриншотов.",
+                lang
+            )
+        case .usage:
+            return L10n.t(
+                zhHans: "开启后自动隐藏「按项目」的工作区名称与「按会话」的会话标题，并同步至实时监控与菜单栏，适合截图分享账单。",
+                zhHant: "開啟後自動隱藏「按專案」的工作區名稱與「按工作階段」的標題，並同步至即時監控與選單列，適合截圖分享帳單。",
+                en: "Masks workspace names in By Project and session titles in By Session, synced to Live Monitor and the menu bar.",
+                ru: "Скрывает названия проектов и сессий во вкладках «Проекты» и «Сессии», синхронно с монитором и меню.",
+                lang
+            )
+        }
+    }
+}

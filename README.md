@@ -67,13 +67,13 @@
 
 ## 主要功能
 
-- **免 TUN 代理与 0.1 秒热更新**：通过隔离代理副本让 Antigravity 走本机 SOCKS5/HTTP 代理（内置 7 组常用预设、支持 IPv4/IPv6 与 `NO_PROXY` 局域网绕过），改端口免重建秒开。
-- **三阶健康检测与冲突防护**：实时验证「TCP 端口 → SOCKS5 握手 → 外网 `generate_204`」链路与 ENV 端口，先校验代理再提示并一键优雅退出运行中实例。
-- **纯原生实时监控**：追踪上下文构成与步骤层级、TTFT、生成速度及 `5h` / `7d` 双窗口共享配额池，支持自动跟随或固定会话。
-- **用量热力图与费用估算**：20 周热力图、14 日趋势与 Desktop + CLI 归因，支持缓存实省、`>200K` 阶梯溢价分析与按费用 (`$`) / Token 排行（同步至应用内看板及 4 套莫兰迪配色）。
-- **长任务护航与系统通知**：高级设置提供 4 项独立开关（默认全开）：运行中自动防休眠（IOKit 断言，允许屏幕息屏）、任务完成/异常、等待审批/回复与配额重置恢复通知，支持 `hooks.json` 秒级触发与后台防打扰。
-- **菜单栏伴侣与官方应用内插件**：常驻菜单栏（可自定义运行弧、上下文与 `5h`/`7d` 配额），原版更新原生系统通知；一键嵌入 0 Token 刷新的应用内看板。
-- **应用内自更新与多语言**：支持直连/代理更新校验 SHA-256，提供 3 种代理副本图标样式（角标 / 原版 / Pilot）与四语界面。
+- **免 TUN 代理与 0.1 秒热更新**：默认支持「跟随 macOS 系统代理（`SCDynamicStore`）」，也支持手动多配置方案（Profiles）、7 组常用预设、RFC 1929 SOCKS5 账密认证（Keychain 存储）、Shell 代理冲突检测、内联复制 `agy` CLI 代理命令与 `NO_PROXY` 局域网绕过，改端口免重建秒开。
+- **三阶健康检测与冲突防护**：实时验证「TCP 端口 → SOCKS5 握手（含 RFC 1929 认证）→ 外网 `generate_204`」链路与 ENV 端口，先校验代理再提示并一键优雅退出运行中实例。
+- **纯原生实时监控与隐私遮挡**：默认展开上下文构成并追踪 `>200K` 阶梯线、累计压缩次数、多模型轨迹、步骤筛选（异常/低缓存/`>200K`）、TTFT、生成速度及 `5h` / `7d` 双窗口共享配额池；支持全局一键隐私遮挡（`⇧⌘M`）。
+- **用量热力图与深度遥测**：20 周热力图、14 日趋势与 24 小时活跃节律切换、Agent 工具调用矩阵（`tool_calls`）、项目工作区下钻及 Desktop + `agy` CLI + Gemini CLI 三源筛选与归因，支持缓存实省、`>200K` 阶梯溢价分析与按费用 (`$`) / Token / 工具排行（同步至应用内看板及 4 套莫兰迪配色）。
+- **长任务护航与智能通知**：高级设置提供 6 项独立开关：运行中自动防休眠（IOKit 断言，允许屏幕息屏）、任务完成/异常（内置 Subagent / Swarm 子任务完成三层防误报拦截）、等待审批/回复、配额重置恢复及低配额预警（`≤20%`）默认开启，高上下文预警（`≥80%` / 跨过 `200K`）默认关闭，支持 `hooks.json` 秒级触发与后台防打扰。
+- **菜单栏双视图与官方应用内插件**：常驻菜单栏支持「实时监控 / 今日用量」纯点击双视图切换（Profile 快切、今日缓存率与 24h 迷你节律），原版更新原生系统通知；一键嵌入 0 Token 刷新的应用内看板。
+- **安全运维与多语言**：支持白名单缓存移入废纸篓清理及一键原位还原、配置备份/恢复、脱敏诊断包导出、直连/代理 SHA-256 自更新、3 种代理副本图标样式（角标 / 原版 / Pilot）与四语界面。
 
 ---
 
@@ -109,22 +109,29 @@
 curl -fsSL https://raw.githubusercontent.com/TakeshiKaneshivo/antigravity-pilot-macos/main/install.sh | bash
 ```
 
-**方式 B：手动下载 DMG**
+**方式 B：Homebrew Cask 安装**
+
+```bash
+brew tap TakeshiKaneshivo/antigravity-pilot-macos https://github.com/TakeshiKaneshivo/antigravity-pilot-macos
+brew install --cask antigravity-pilot
+```
+
+**方式 C：手动下载 DMG**
 
 前往 [Releases](https://github.com/TakeshiKaneshivo/antigravity-pilot-macos/releases) 下载 `Antigravity-Pilot-v0.2.3-macOS13-universal.dmg`（或参考[本地构建与测试](#本地构建与测试)自行编译），打开镜像后将 `Antigravity Pilot.app` 拖入 `Applications`。
 
-> **提示**：应用采用本地 ad-hoc 签名，若通过浏览器下载并首次打开时提示“**已损坏，无法打开**”或“**无法验证开发者**”，改用方式 A 或执行以下命令清除隔离属性即可：
+> **提示**：应用采用本地 ad-hoc 签名，若通过浏览器下载并首次打开时提示“**已损坏，无法打开**”或“**无法验证开发者**”，改用方式 A / B 或执行以下命令清除隔离属性即可：
 >
 > ```bash
 > xattr -cr "/Applications/Antigravity Pilot.app"
 > ```
 
-### Step 2: 选择代理预设并启动
+### Step 2: 配置代理并启动
 
 打开 `/Applications/Antigravity Pilot.app`，左侧边栏提供五个原生页面：**代理概览**、**实时监控**、**用量与账单**、**应用内插件**、**高级设置**。
 
-1. 在「核心代理配置」的 **常用预设** 下拉菜单中直接选择你使用的代理客户端（内置 `Clash 7890`、`Verge 7897`、`Clash 7891`、`Surge 6153`、`v2ray 10808`、`Sing-box 12334`、`SOCKS 1080` 7 组预设）；若使用其他端口，手动填写 Host、SOCKS5 端口及 ENV 协议/端口即可。
-2. 确认三阶健康链全绿后，点击顶部卡片**右上角**的 **重建副本并启动**（已存在同版本副本时显示 **保存并极速启动**）。
+1. 默认即采用 **跟随系统代理**（自动读取 macOS 系统 SOCKS5/HTTP 代理）；如需独立端口，切换至 **手动配置**，在「配置方案 / 常用预设」中选择代理客户端（内置 `Clash 7890`、`Verge 7897`、`Clash 7891`、`Surge 6153`、`v2ray 10808`、`Sing-box 12334`、`SOCKS 1080` 7 组预设），或按需填写 Host、端口与可选 SOCKS5 用户名/密码（密码仅存入 macOS Keychain）。
+2. 确认三阶健康链全绿后，点击顶部卡片**右上角**的 **重建副本并启动**（已存在同版本副本时显示 **保存并极速启动**）。如需让终端里的 `agy` CLI 走同一代理，可直接在「核心代理配置」底部地址栏右侧点击 **复制 CLI**。
 
 ### Step 3: Dock 单图标秒开与菜单栏常驻
 
@@ -145,6 +152,10 @@ curl -fsSL https://raw.githubusercontent.com/TakeshiKaneshivo/antigravity-pilot-
 
 - **更新 Antigravity Pilot 本体**：点击左侧边栏底部版本号可打开软件更新浮窗，支持自动检测 GitHub Releases、直连/代理双路由下载 DMG 并校验 SHA-256 后原地替换重启。
 - **更新原版 `/Applications/Antigravity.app`**：副本已停用会因签名差异报错的内置 Squirrel 更新器，改为由 Pilot 走本地代理检查官方源。点击 **一键更新原版并重建** 即可完成 SHA-512 与 Google 签名校验并原子替换重建；当原版更新（含手动更新）时，Pilot 还会发送原生 macOS 通知提醒重建。
+
+### 存储清理、配置备份与诊断
+
+- 在 **高级设置 → 通道摘要与副本维护** 展开区中提供 **清理缓存**（严格扫描白名单无状态缓存，仅调用系统废纸篓迁移并支持一键原位还原）、**备份与恢复**（导出/导入配置与 `custom_pricing.json`，不含钥匙串密码）及 **导出诊断包**（自动脱敏路径与隐私字段）。
 
 ### 停止后台进程
 
@@ -171,11 +182,11 @@ rm -rf "$HOME/.gemini/config/plugins/antigravity-pilot"
 ## 主要功能实现原理
 
 1. **零侵入隔离副本**：原版 `/Applications/Antigravity.app` 开启了 Hardened Runtime 会屏蔽外部动态库注入，因此 Pilot 保持原版只读不动，仅在用户目录创建单层隔离 Runtime 副本并合并 Entitlements 后本地重签名。
-2. **三通道免 TUN 代理**：由 `libantigravity_proxy.dylib`（`__DATA,__interpose` + `198.18.0.0/15` FakeIP 转 SOCKS5）、Go/Node 环境变量及主 Chromium `--proxy-server` 参数协同接管全部进程流量，并按 `NO_PROXY` 规则直连局域网 CIDR。
-3. **0.1 秒热更新与单图标**：`AntigravityProxyLauncher` 读取外置 `proxy.env` 后原地 `execv()` 拉起主程序；改端口只重写配置免重签名，并记录源二进制 SHA-256 防止局部重签后误判重建。
-4. **原生实时监控**：自动发现本地 `~/.gemini/antigravity/daemon/hub_*.json`，通过禁用代理的回环 Connect-RPC 读取上下文占用、性能指标与模型共享配额池。
-5. **增量用量与账单**：按 `size + mtime` 增量扫描 Desktop + CLI 会话日志并缓存至 `usage_cache.json`，结合自动同步的 `pricing-catalog.json`（支持 `custom_pricing.json` 覆写）精确核算 API 费用、缓存实省与 `>200K` 阶梯溢价。
-6. **官方应用内看板、Hooks 与图标同步**：通过官方 MCP Apps（SEP-1865）与原生生命周期 `hooks.json` 提供零 JS 注入、0 Token 刷新的应用内看板及秒级任务通知；切换 Pilot 图标时同步按 Chromium Pickle 4 字节对齐更新 `app.asar` 与 `ElectronAsarIntegrity`。
+2. **三通道免 TUN 代理**：由 `libantigravity_proxy.dylib`（`__DATA,__interpose` + `198.18.0.0/15` FakeIP 转 SOCKS5，支持 RFC 1929 账密认证与脱敏日志）、Go/Node 环境变量及主 Chromium `--proxy-server` 参数协同接管全部进程流量，支持跟随 macOS 系统代理（`SCDynamicStore`）并按 `NO_PROXY` 规则直连局域网 CIDR。
+3. **0.1 秒热更新与单图标**：`AntigravityProxyLauncher` 读取外置 `proxy.env`（含鉴权凭据时自动设为 `0600` 权限）后原地 `execv()` 拉起主程序；改端口或切换代理方案只重写配置免重签名，并记录源二进制 SHA-256 防止局部重签后误判重建。
+4. **原生实时监控**：自动发现本地 `~/.gemini/antigravity/daemon/hub_*.json`，通过禁用代理的回环 Connect-RPC 读取上下文占用、性能指标、多模型轨迹与模型共享配额池。
+5. **增量用量与账单**：按 `size + mtime` 增量只读扫描 Desktop + `agy` CLI + Gemini CLI 会话日志并缓存至 `usage_cache.json`（v5，含 24h 节律与 `tool_calls`），结合自动同步的 `pricing-catalog.json`（支持 `custom_pricing.json` 覆写）精确核算 API 费用、缓存实省与 `>200K` 阶梯溢价。
+6. **官方应用内看板、Hooks 与图标同步**：通过官方 MCP Apps（SEP-1865）与原生生命周期 `hooks.json` 提供零 JS 注入、0 Token 刷新的应用内看板及秒级任务通知（配合会话树与子代理运行态过滤 Subagent / Swarm 误报）；切换 Pilot 图标时同步按 Chromium Pickle 4 字节对齐更新 `app.asar` 与 `ElectronAsarIntegrity`。
 
 ---
 
@@ -208,7 +219,7 @@ npm --prefix src/McpAppWeb run typecheck && ./build.sh --build-web --dmg
 "build/Antigravity Pilot.app/Contents/MacOS/AntigravityProxyBuilder" --smoke-test
 python3 tests/test_mcp_server.py
 
-# 验证 FakeIP 分配与 SOCKS5 ATYP=0x03 域名转发（在两个终端依次执行）
+# 验证 FakeIP 分配与 SOCKS5 ATYP=0x03 域名转发（在两个终端依次执行；支持可选 --auth user:pass 验证 RFC 1929）
 ./tests/socks5_capture.py 18081
 AG_PROXY=socks5://127.0.0.1:18081 AG_PROXY_LOG=1 \
   DYLD_INSERT_LIBRARIES="$PWD/build/libantigravity_proxy.dylib" \
@@ -232,7 +243,7 @@ AG_PROXY=socks5://127.0.0.1:18081 AG_PROXY_LOG=1 \
 
 ## 限制
 
-- dylib hook 仅拦截 TCP `connect()`，不处理 UDP/QUIC，且目前仅支持无认证 SOCKS5 代理。
+- dylib hook 仅拦截 TCP `connect()`，不处理 UDP/QUIC；SOCKS5 支持无认证与 RFC 1929 用户名/密码认证，暂不支持 GSSAPI 等其他认证方式。
 - 代理地址建议使用数字 IP（如 `127.0.0.1` 或 `[::1]`）或 `localhost`。
 - 历史费用账单基于内置公开 API 参考定价表估算（可在 `~/Library/Application Support/Antigravity Pilot/custom_pricing.json` 覆写），不代表实际订阅扣费。
 - `Antigravity Pilot.app` 目前使用本地 ad-hoc 签名；公开分发时建议进一步使用 Developer ID 签名并公证。
