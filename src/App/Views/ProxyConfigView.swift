@@ -20,8 +20,56 @@ struct ProxyConfigView: View {
     @State private var showSigningTipPopover = false
     @State private var isHoveringSigningTip = false
 
+    @State private var systemProxySnapshot: SystemProxySnapshot = SystemProxyReader.readCurrent()
+    @State private var shellProxyConflicts: [ShellProxyConflict] = []
+    @State private var isShellConflictDismissed = false
+    @State private var isRefreshingShellConflicts = false
+
+    @State private var isSocksAuthExpanded = false
+    @State private var socksPassword = ""
+    @State private var isLoadingPasswordFromStore = false
+    @State private var usernameSaveTask: Task<Void, Never>?
+
+    @State private var showNewProfilePopover = false
+    @State private var newProfileName = ""
+    @State private var showRenameProfilePopover = false
+    @State private var renameProfileName = ""
+
     private var isBusy: Bool {
         appModel.isWorking || antigravityUpdateStore.state.isBusy
+    }
+
+    private var activeProfile: ProxyProfile? {
+        appModel.config.profiles.first(where: { $0.id == appModel.config.activeProfileId })
+            ?? appModel.config.profiles.first
+    }
+
+    private var effectiveEndpoint: (host: String, hookPort: Int, envScheme: String, envPort: Int, usedSystemProxy: Bool) {
+        let snapshot: SystemProxySnapshot? = (appModel.config.proxyMode == .followSystem) ? systemProxySnapshot : nil
+        return appModel.config.effectiveProxyEndpoint(systemSnapshot: snapshot)
+    }
+
+    private var effectiveRedactedHookURL: String {
+        let ep = effectiveEndpoint
+        if ep.usedSystemProxy {
+            return ProxyConfig.buildRedactedHookProxyURL(host: ep.host, hookPort: ep.hookPort, username: nil)
+        }
+        return appModel.config.redactedHookProxyURL
+    }
+
+    private var effectiveEnvProxyURL: String {
+        let ep = effectiveEndpoint
+        return ProxyConfig.buildEnvProxyURL(host: ep.host, envScheme: ep.envScheme, envPort: ep.envPort)
+    }
+
+    private var effectiveHookHostPort: String {
+        let ep = effectiveEndpoint
+        return "\(ProxyConfig.formatURLHost(ep.host)):\(ep.hookPort)"
+    }
+
+    private var hasConfiguredSocksAuth: Bool {
+        !appModel.config.socksUsername.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            || !socksPassword.isEmpty
     }
 
     private var originalRunningInstances: [RunningInstanceInfo] {
@@ -66,6 +114,10 @@ struct ProxyConfigView: View {
                     runningConflictBanner
                 }
 
+                if !shellProxyConflicts.isEmpty && !isShellConflictDismissed {
+                    shellConflictBanner
+                }
+
                 heroLaunchCard
 
                 EqualHeightTwoColumnLayout(spacing: 12, trailingWidth: 256) {
@@ -81,13 +133,49 @@ struct ProxyConfigView: View {
             .padding(.horizontal, 20)
             .padding(.vertical, 9)
         }
+        .onAppear {
+            refreshSystemProxySnapshot()
+            loadPasswordForActiveProfile(autoExpandIfConfigured: true)
+            refreshShellProxyConflicts(resetDismiss: false)
+        }
+        .onDisappear {
+            usernameSaveTask?.cancel()
+        }
+        .onChange(of: appModel.config.proxyMode) { newMode in
+            if newMode == .followSystem {
+                refreshSystemProxySnapshot()
+            } else {
+                loadPasswordForActiveProfile(autoExpandIfConfigured: false)
+            }
+            appModel.savePreferencesOnly()
+            appModel.scheduleProxyHealthCheck()
+        }
+        .onChange(of: appModel.config.activeProfileId) { _ in
+            loadPasswordForActiveProfile(autoExpandIfConfigured: false)
+        }
         .onChange(of: appModel.config.host) { _ in
+            appModel.config.syncActiveProfileFromTopLevelFields()
             appModel.scheduleProxyHealthCheck()
         }
         .onChange(of: appModel.config.hookPort) { _ in
+            appModel.config.syncActiveProfileFromTopLevelFields()
+            appModel.scheduleProxyHealthCheck()
+        }
+        .onChange(of: appModel.config.envScheme) { _ in
+            appModel.config.syncActiveProfileFromTopLevelFields()
             appModel.scheduleProxyHealthCheck()
         }
         .onChange(of: appModel.config.envPort) { _ in
+            appModel.config.syncActiveProfileFromTopLevelFields()
+            appModel.scheduleProxyHealthCheck()
+        }
+        .onChange(of: appModel.config.socksUsername) { _ in
+            appModel.config.syncActiveProfileFromTopLevelFields()
+            scheduleUsernameSaveAndHealthCheck()
+        }
+        .onChange(of: socksPassword) { newPassword in
+            guard !isLoadingPasswordFromStore else { return }
+            savePasswordForActiveProfile(newPassword)
             appModel.scheduleProxyHealthCheck()
         }
         .onChange(of: appModel.config.runtimeIconStyle) { _ in
@@ -271,43 +359,18 @@ struct ProxyConfigView: View {
                     }
                 }
 
-                VStack(spacing: 6) {
-                    configFieldRow(L10n.t("代理 Host", "Proxy Host", lang)) {
-                        PilotTextField(placeholder: "127.0.0.1", text: $appModel.config.host)
-                    }
+                PilotSegmentedControl(
+                    options: [
+                        (L10n.t(zhHans: "手动配置", zhHant: "手動設定", en: "Manual", ru: "Вручную", lang), ProxyMode.manual),
+                        (L10n.t(zhHans: "跟随系统代理", zhHant: "跟隨系統代理", en: "macOS System", ru: "Системный", lang), ProxyMode.followSystem)
+                    ],
+                    selection: $appModel.config.proxyMode
+                )
 
-                    configFieldRow(L10n.t("SOCKS5 端口", "SOCKS5 Port", lang)) {
-                        PilotPortTextField(placeholder: "7890", value: $appModel.config.hookPort)
-                    }
-
-                    configFieldRow(L10n.t("ENV 协议", "ENV Scheme", lang)) {
-                        PilotSegmentedControl(
-                            options: [("http", "http"), ("socks5", "socks5")],
-                            selection: $appModel.config.envScheme
-                        )
-                    }
-
-                    configFieldRow(L10n.t("ENV 端口", "ENV Port", lang)) {
-                        PilotPortTextField(placeholder: "7890", value: $appModel.config.envPort)
-                    }
-                }
-
-                Divider()
-
-                configFieldRow(L10n.t("常用预设", "Presets", lang)) {
-                    PilotPresetMenuButton(
-                        options: portPresets.map {
-                            PilotPresetMenuButton.Option(id: $0.id, shortTitle: $0.shortTitle, fullTitle: $0.title)
-                        },
-                        selectedId: selectedPresetId,
-                        customTitle: L10n.t("自定义", "Custom", lang)
-                    ) { newId in
-                        if let preset = portPresets.first(where: { $0.id == newId }) {
-                            appModel.config.hookPort = preset.hookPort
-                            appModel.config.envScheme = preset.envScheme
-                            appModel.config.envPort = preset.envPort
-                        }
-                    }
+                if appModel.config.proxyMode == .followSystem {
+                    followSystemProxySection
+                } else {
+                    manualProxySection
                 }
 
                 Spacer(minLength: 2)
@@ -316,7 +379,7 @@ struct ProxyConfigView: View {
                     Image(systemName: "link")
                         .font(.system(size: 9.5, weight: .medium))
                         .foregroundStyle(.tertiary)
-                    Text(appModel.config.hookProxyURL)
+                    Text(effectiveRedactedHookURL)
                         .font(.system(.caption2, design: .monospaced))
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
@@ -333,6 +396,479 @@ struct ProxyConfigView: View {
             }
             .frame(maxHeight: .infinity, alignment: .topLeading)
         }
+    }
+
+    private var followSystemProxySection: some View {
+        VStack(alignment: .leading, spacing: 7) {
+            PilotRecessedBox(padding: 9) {
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack(spacing: 6) {
+                        Circle()
+                            .fill(systemSnapshotStatusColor)
+                            .frame(width: 6.5, height: 6.5)
+                        Text(L10n.t(
+                            zhHans: "macOS 系统代理快照",
+                            zhHant: "macOS 系統代理快照",
+                            en: "macOS System Proxy",
+                            ru: "Системный прокси macOS",
+                            lang
+                        ))
+                        .font(.caption.weight(.semibold))
+                        .lineLimit(1)
+
+                        Spacer(minLength: 4)
+
+                        Button {
+                            refreshSystemProxySnapshot()
+                            appModel.checkProxyHealth()
+                        } label: {
+                            HStack(spacing: 3) {
+                                Image(systemName: "arrow.clockwise")
+                                    .font(.system(size: 10, weight: .medium))
+                                Text(L10n.t(
+                                    zhHans: "刷新系统代理",
+                                    zhHant: "重新整理系統代理",
+                                    en: "Refresh",
+                                    ru: "Обновить",
+                                    lang
+                                ))
+                                .font(.caption2.weight(.medium))
+                            }
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.mini)
+                    }
+
+                    VStack(alignment: .leading, spacing: 3) {
+                        systemProxyEndpointRow(
+                            label: "SOCKS5",
+                            enabled: systemProxySnapshot.isSocksEnabled,
+                            host: systemProxySnapshot.socksHost,
+                            port: systemProxySnapshot.socksPort
+                        )
+                        systemProxyEndpointRow(
+                            label: "HTTP/S",
+                            enabled: systemProxySnapshot.isHttpEnabled,
+                            host: systemProxySnapshot.httpHost,
+                            port: systemProxySnapshot.httpPort
+                        )
+                    }
+                }
+            }
+
+            if systemProxySnapshot.hasHttpOnlyWarning {
+                HStack(alignment: .top, spacing: 6) {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .font(.caption)
+                        .foregroundStyle(.orange)
+                    Text(L10n.t(
+                        zhHans: "系统代理仅开启了 HTTP/HTTPS，未启用 SOCKS5。dylib 钩子需 SOCKS5 才能接管主网络，当前将回退到手动地址。",
+                        zhHant: "系統代理僅開啟了 HTTP/HTTPS，未啟用 SOCKS5。dylib 鉤子需 SOCKS5 才能接管主網路，目前將回退至手動位址。",
+                        en: "macOS System Proxy has HTTP/HTTPS enabled without SOCKS5. The dylib hook requires SOCKS5; falling back to manual host/port.",
+                        ru: "В системном прокси macOS включён только HTTP/HTTPS без SOCKS5. Хуку dylib нужен SOCKS5; используется ручной адрес.",
+                        lang
+                    ))
+                    .font(.caption2)
+                    .foregroundStyle(.orange)
+                    .fixedSize(horizontal: false, vertical: true)
+                }
+                .padding(8)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .fill(Color.orange.opacity(0.10))
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .strokeBorder(Color.orange.opacity(0.24), lineWidth: 1)
+                )
+            } else if systemProxySnapshot.resolved == nil {
+                Text(L10n.t(
+                    zhHans: "当前未检测到已启用的 macOS SOCKS5 系统代理，将回退使用手动地址 \(appModel.config.displayHookHostPort)。",
+                    zhHant: "目前未偵測到已啟用的 macOS SOCKS5 系統代理，將回退使用手動位址 \(appModel.config.displayHookHostPort)。",
+                    en: "No active macOS SOCKS5 proxy detected. Falling back to manual endpoint \(appModel.config.displayHookHostPort).",
+                    ru: "Активный системный SOCKS5 прокси macOS не найден. Используется ручной адрес \(appModel.config.displayHookHostPort).",
+                    lang
+                ))
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            }
+
+            Divider()
+
+            configFieldRow("NO_PROXY") {
+                PilotTextField(
+                    placeholder: "localhost,127.0.0.1,*.local",
+                    text: Binding(
+                        get: { appModel.config.noProxy },
+                        set: { newValue in
+                            appModel.config.noProxy = newValue
+                            appModel.scheduleSaveNoProxy()
+                        }
+                    )
+                )
+            }
+        }
+    }
+
+    private func systemProxyEndpointRow(label: String, enabled: Bool, host: String?, port: Int?) -> some View {
+        HStack(spacing: 6) {
+            Text(label)
+                .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
+                .foregroundStyle(.secondary)
+                .frame(width: 50, alignment: .leading)
+            if enabled, let host, !host.isEmpty, let port, (1...65535).contains(port) {
+                Text("\(ProxyConfig.formatURLHost(ProxyConfig.normalizeHost(host))):\(port)")
+                    .font(.system(.caption2, design: .monospaced))
+                    .foregroundStyle(.primary)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+            } else {
+                Text(L10n.t(zhHans: "未启用", zhHant: "未啟用", en: "Disabled", ru: "Выкл.", lang))
+                    .font(.caption2)
+                    .foregroundStyle(.tertiary)
+            }
+            Spacer(minLength: 0)
+        }
+    }
+
+    private var systemSnapshotStatusColor: Color {
+        if systemProxySnapshot.resolved != nil {
+            return .green
+        }
+        if systemProxySnapshot.hasHttpOnlyWarning {
+            return .orange
+        }
+        return .secondary
+    }
+
+    private var manualProxySection: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            proxyProfileBar
+
+            VStack(spacing: 6) {
+                configFieldRow(L10n.t("代理 Host", "Proxy Host", lang)) {
+                    PilotTextField(placeholder: "127.0.0.1", text: $appModel.config.host)
+                }
+
+                configFieldRow(L10n.t("SOCKS5 端口", "SOCKS5 Port", lang)) {
+                    PilotPortTextField(placeholder: "7890", value: $appModel.config.hookPort)
+                }
+
+                configFieldRow(L10n.t("ENV 协议", "ENV Scheme", lang)) {
+                    PilotSegmentedControl(
+                        options: [("http", "http"), ("socks5", "socks5")],
+                        selection: $appModel.config.envScheme
+                    )
+                }
+
+                configFieldRow(L10n.t("ENV 端口", "ENV Port", lang)) {
+                    PilotPortTextField(placeholder: "7890", value: $appModel.config.envPort)
+                }
+            }
+
+            Divider()
+
+            configFieldRow(L10n.t("常用预设", "Presets", lang)) {
+                PilotPresetMenuButton(
+                    options: portPresets.map {
+                        PilotPresetMenuButton.Option(id: $0.id, shortTitle: $0.shortTitle, fullTitle: $0.title)
+                    },
+                    selectedId: selectedPresetId,
+                    customTitle: L10n.t("自定义", "Custom", lang)
+                ) { newId in
+                    if let preset = portPresets.first(where: { $0.id == newId }) {
+                        appModel.config.hookPort = preset.hookPort
+                        appModel.config.envScheme = preset.envScheme
+                        appModel.config.envPort = preset.envPort
+                        appModel.config.syncActiveProfileFromTopLevelFields()
+                    }
+                }
+            }
+
+            socksAuthDisclosureSection
+        }
+    }
+
+    private var proxyProfileBar: some View {
+        configFieldRow(L10n.t(
+            zhHans: "配置方案",
+            zhHant: "設定方案",
+            en: "Profile",
+            ru: "Профиль",
+            lang
+        )) {
+            HStack(spacing: 4) {
+                Menu {
+                    ForEach(appModel.config.profiles) { profile in
+                        Button {
+                            switchToProfile(id: profile.id)
+                        } label: {
+                            HStack {
+                                Text(profile.name)
+                                if profile.id == appModel.config.activeProfileId {
+                                    Image(systemName: "checkmark")
+                                }
+                            }
+                        }
+                    }
+                } label: {
+                    HStack(spacing: 4) {
+                        Text(activeProfile?.name ?? "Default")
+                            .font(.callout)
+                            .foregroundStyle(.primary)
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                        Spacer(minLength: 2)
+                        Image(systemName: "chevron.up.chevron.down")
+                            .font(.system(size: 9, weight: .semibold))
+                            .foregroundStyle(.secondary)
+                    }
+                    .padding(.horizontal, 7)
+                    .frame(maxWidth: .infinity)
+                    .frame(height: 22)
+                    .background(
+                        RoundedRectangle(cornerRadius: 5, style: .continuous)
+                            .fill(Color(NSColor.controlBackgroundColor).opacity(0.85))
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 5, style: .continuous)
+                            .strokeBorder(Color.primary.opacity(0.16), lineWidth: 0.75)
+                    )
+                }
+                .menuStyle(.borderlessButton)
+
+                Button {
+                    newProfileName = ""
+                    showNewProfilePopover = true
+                } label: {
+                    Image(systemName: "plus")
+                        .font(.system(size: 10.5, weight: .semibold))
+                        .frame(width: 22, height: 22)
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .help(L10n.t(
+                    zhHans: "基于当前配置新建方案",
+                    zhHant: "基於目前設定新增方案",
+                    en: "Create profile from current settings",
+                    ru: "Создать профиль из текущих настроек",
+                    lang
+                ))
+                .popover(isPresented: $showNewProfilePopover, arrowEdge: .bottom) {
+                    newProfilePopover
+                }
+
+                Menu {
+                    Button {
+                        renameProfileName = activeProfile?.name ?? ""
+                        showRenameProfilePopover = true
+                    } label: {
+                        Label(L10n.t(
+                            zhHans: "重命名当前方案…",
+                            zhHant: "重新命名目前方案…",
+                            en: "Rename Profile…",
+                            ru: "Переименовать профиль…",
+                            lang
+                        ), systemImage: "pencil")
+                    }
+
+                    Divider()
+
+                    Button(role: .destructive) {
+                        deleteActiveProfile()
+                    } label: {
+                        Label(L10n.t(
+                            zhHans: "删除当前方案",
+                            zhHant: "刪除目前方案",
+                            en: "Delete Profile",
+                            ru: "Удалить профиль",
+                            lang
+                        ), systemImage: "trash")
+                    }
+                    .disabled(appModel.config.profiles.count <= 1)
+                } label: {
+                    Image(systemName: "ellipsis")
+                        .font(.system(size: 10.5, weight: .semibold))
+                        .frame(width: 22, height: 22)
+                }
+                .menuStyle(.borderlessButton)
+                .frame(width: 24, height: 22)
+                .background(
+                    RoundedRectangle(cornerRadius: 5, style: .continuous)
+                        .fill(Color.primary.opacity(0.06))
+                )
+                .help(L10n.t(
+                    zhHans: "重命名或删除配置方案",
+                    zhHant: "重新命名或刪除設定方案",
+                    en: "Rename or delete profile",
+                    ru: "Переименовать или удалить профиль",
+                    lang
+                ))
+                .popover(isPresented: $showRenameProfilePopover, arrowEdge: .bottom) {
+                    renameProfilePopover
+                }
+            }
+        }
+    }
+
+    private var socksAuthDisclosureSection: some View {
+        VStack(alignment: .leading, spacing: 5) {
+            Button {
+                withAnimation(.easeInOut(duration: 0.16)) {
+                    isSocksAuthExpanded.toggle()
+                }
+            } label: {
+                HStack(spacing: 6) {
+                    Image(systemName: "key")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                    Text(L10n.t(
+                        zhHans: "SOCKS5 认证（可选）",
+                        zhHant: "SOCKS5 驗證（可選）",
+                        en: "SOCKS5 Auth (Optional)",
+                        ru: "SOCKS5 авторизация (опц.)",
+                        lang
+                    ))
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(.secondary)
+
+                    if !isSocksAuthExpanded && hasConfiguredSocksAuth {
+                        Text(L10n.t(
+                            zhHans: "已配置",
+                            zhHant: "已設定",
+                            en: "Set",
+                            ru: "Задано",
+                            lang
+                        ))
+                        .font(.system(size: 9.5, weight: .semibold))
+                        .foregroundStyle(Color.accentColor)
+                        .padding(.horizontal, 5)
+                        .padding(.vertical, 1)
+                        .background(Capsule().fill(Color.accentColor.opacity(0.12)))
+                    }
+
+                    Spacer(minLength: 4)
+
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 9.5, weight: .semibold))
+                        .foregroundStyle(.tertiary)
+                        .rotationEffect(.degrees(isSocksAuthExpanded ? 90 : 0))
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+
+            if isSocksAuthExpanded {
+                VStack(spacing: 5) {
+                    configFieldRow(L10n.t(
+                        zhHans: "用户名",
+                        zhHant: "使用者名稱",
+                        en: "Username",
+                        ru: "Логин",
+                        lang
+                    )) {
+                        PilotTextField(
+                            placeholder: L10n.t(zhHans: "留空禁用认证", zhHant: "留空停用驗證", en: "Optional", ru: "Необязательно", lang),
+                            text: $appModel.config.socksUsername
+                        )
+                    }
+
+                    configFieldRow(L10n.t(
+                        zhHans: "密码",
+                        zhHant: "密碼",
+                        en: "Password",
+                        ru: "Пароль",
+                        lang
+                    )) {
+                        PilotSecureField(
+                            placeholder: L10n.t(zhHans: "仅存钥匙串", zhHant: "僅存鑰匙圈", en: "Keychain only", ru: "Только в Keychain", lang),
+                            text: $socksPassword
+                        )
+                    }
+                }
+                .padding(.top, 2)
+            }
+        }
+        .padding(.top, 2)
+    }
+
+    private var newProfilePopover: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text(L10n.t(
+                zhHans: "新建代理配置方案",
+                zhHant: "新增代理設定方案",
+                en: "New Proxy Profile",
+                ru: "Новый профиль прокси",
+                lang
+            ))
+            .font(.callout.weight(.semibold))
+
+            TextField(
+                L10n.t(zhHans: "例如：公司网络 / 机场", zhHant: "例如：公司網路 / 節點", en: "e.g. Work / Home", ru: "Например: Работа / Дом", lang),
+                text: $newProfileName
+            )
+            .textFieldStyle(.roundedBorder)
+            .onSubmit {
+                createProfileFromCurrentSettings()
+            }
+
+            HStack {
+                Spacer()
+                Button(L10n.t(zhHans: "取消", zhHant: "取消", en: "Cancel", ru: "Отмена", lang)) {
+                    showNewProfilePopover = false
+                }
+                .controlSize(.small)
+
+                Button(L10n.t(zhHans: "创建", zhHant: "建立", en: "Create", ru: "Создать", lang)) {
+                    createProfileFromCurrentSettings()
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.small)
+            }
+        }
+        .padding(12)
+        .frame(width: 240)
+    }
+
+    private var renameProfilePopover: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text(L10n.t(
+                zhHans: "重命名配置方案",
+                zhHant: "重新命名設定方案",
+                en: "Rename Proxy Profile",
+                ru: "Переименовать профиль",
+                lang
+            ))
+            .font(.callout.weight(.semibold))
+
+            TextField(
+                L10n.t(zhHans: "方案名称", zhHant: "方案名稱", en: "Profile Name", ru: "Имя профиля", lang),
+                text: $renameProfileName
+            )
+            .textFieldStyle(.roundedBorder)
+            .onSubmit {
+                commitRenameActiveProfile()
+            }
+
+            HStack {
+                Spacer()
+                Button(L10n.t(zhHans: "取消", zhHant: "取消", en: "Cancel", ru: "Отмена", lang)) {
+                    showRenameProfilePopover = false
+                }
+                .controlSize(.small)
+
+                Button(L10n.t(zhHans: "保存", zhHant: "儲存", en: "Save", ru: "Сохранить", lang)) {
+                    commitRenameActiveProfile()
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.small)
+                .disabled(renameProfileName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            }
+        }
+        .padding(12)
+        .frame(width: 240)
     }
 
     private func configFieldRow<Control: View>(_ title: String, @ViewBuilder control: () -> Control) -> some View {
@@ -547,7 +1083,7 @@ struct ProxyConfigView: View {
 
     private var quickActionsStrip: some View {
         PilotCard(padding: 10) {
-            HStack(spacing: 12) {
+            HStack(spacing: 10) {
                 HStack(spacing: 8) {
                     Image(systemName: "puzzlepiece.extension.fill")
                         .font(.callout)
@@ -559,13 +1095,43 @@ struct ProxyConfigView: View {
                     VStack(alignment: .leading, spacing: 1) {
                         Text(L10n.t("Antigravity 应用内看板", "In-App Dashboard Plugin", lang))
                             .font(.callout.weight(.medium))
+                            .lineLimit(1)
                         Text(pluginSummaryText)
                             .font(.caption2)
                             .foregroundStyle(.secondary)
+                            .lineLimit(1)
                     }
                 }
 
-                Spacer()
+                Spacer(minLength: 6)
+
+                Button {
+                    copyCLIProxyCommand()
+                } label: {
+                    Label(
+                        L10n.t(
+                            zhHans: "复制 agy CLI 代理命令",
+                            zhHant: "複製 agy CLI 代理指令",
+                            en: "Copy CLI Proxy",
+                            ru: "Копировать CLI прокси",
+                            lang
+                        ),
+                        systemImage: "terminal"
+                    )
+                    .lineLimit(1)
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .help(L10n.t(
+                    zhHans: "复制 HTTP_PROXY / HTTPS_PROXY / ALL_PROXY / NO_PROXY 导出命令到剪贴板",
+                    zhHant: "複製 HTTP_PROXY / HTTPS_PROXY / ALL_PROXY / NO_PROXY 匯出指令到剪貼簿",
+                    en: "Copy export HTTP_PROXY / HTTPS_PROXY / ALL_PROXY / NO_PROXY command",
+                    ru: "Скопировать команду export для прокси в буфер обмена",
+                    lang
+                ))
+
+                Divider()
+                    .frame(height: 18)
 
                 if case .notInstalled = appModel.mcpPluginStatus {
                     Button(L10n.t("一键安装", "Install", lang)) {
@@ -704,10 +1270,10 @@ struct ProxyConfigView: View {
 
             healthStepRow(
                 title: L10n.t(
-                    zhHans: "1. 本地 TCP 端口 (\(appModel.config.displayHookHostPort))",
-                    zhHant: "1. 本機 TCP 連接埠 (\(appModel.config.displayHookHostPort))",
-                    en: "1. Local TCP Port (\(appModel.config.displayHookHostPort))",
-                    ru: "1. Локальный TCP порт (\(appModel.config.displayHookHostPort))",
+                    zhHans: "1. 本地 TCP 端口 (\(effectiveHookHostPort))",
+                    zhHant: "1. 本機 TCP 連接埠 (\(effectiveHookHostPort))",
+                    en: "1. Local TCP Port (\(effectiveHookHostPort))",
+                    ru: "1. Локальный TCP порт (\(effectiveHookHostPort))",
                     lang
                 ),
                 passed: appModel.healthReport.tcpReachable
@@ -722,10 +1288,10 @@ struct ProxyConfigView: View {
             )
             healthStepRow(
                 title: L10n.t(
-                    zhHans: "环境变量端口 (\(appModel.config.envProxyURL))",
-                    zhHant: "環境變數連接埠 (\(appModel.config.envProxyURL))",
-                    en: "ENV Proxy Port (\(appModel.config.envProxyURL))",
-                    ru: "Порт ENV прокси (\(appModel.config.envProxyURL))",
+                    zhHans: "环境变量端口 (\(effectiveEnvProxyURL))",
+                    zhHant: "環境變數連接埠 (\(effectiveEnvProxyURL))",
+                    en: "ENV Proxy Port (\(effectiveEnvProxyURL))",
+                    ru: "Порт ENV прокси (\(effectiveEnvProxyURL))",
                     lang
                 ),
                 passed: appModel.healthReport.envPortReachable
@@ -1052,5 +1618,305 @@ struct ProxyConfigView: View {
         return appModel.canHotUpdate
             ? L10n.t("保存并极速启动", "Save & Quick Launch", lang)
             : L10n.t("重建副本并启动", "Build & Launch", lang)
+    }
+
+    private var shellConflictBanner: some View {
+        let sep = (lang.resolved == .zhHans || lang.resolved == .zhHant) ? "、" : ", "
+        let summaryList = shellProxyConflicts.prefix(3).map { conflict in
+            let file = URL(fileURLWithPath: conflict.filePath).lastPathComponent
+            return "\(file):\(conflict.lineNumber) (\(conflict.variableName))"
+        }.joined(separator: sep)
+        let extraSuffix = shellProxyConflicts.count > 3 ? " +\(shellProxyConflicts.count - 3)" : ""
+        let fullTooltip = shellProxyConflicts.map { conflict in
+            let file = URL(fileURLWithPath: conflict.filePath).lastPathComponent
+            return "\(file):\(conflict.lineNumber) — \(conflict.variableName)=\(conflict.rawValue)"
+        }.joined(separator: "\n")
+
+        return PilotCard(padding: 9, accentTint: .orange) {
+            HStack(alignment: .center, spacing: 8) {
+                Image(systemName: "exclamationmark.triangle.fill")
+                    .foregroundStyle(.orange)
+
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(L10n.t(
+                        zhHans: "检测到 Shell 配置文件存在代理环境变量冲突",
+                        zhHant: "偵測到 Shell 設定檔存在代理環境變數衝突",
+                        en: "Shell Profile Proxy Conflict Detected",
+                        ru: "Конфликт прокси в профиле Shell",
+                        lang
+                    ))
+                    .font(.caption.weight(.semibold))
+                    .lineLimit(1)
+
+                    Text(summaryList + extraSuffix)
+                        .font(.system(.caption2, design: .monospaced))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                }
+                .help(fullTooltip)
+
+                Spacer(minLength: 6)
+
+                Button {
+                    refreshShellProxyConflicts(resetDismiss: true)
+                } label: {
+                    Image(systemName: "arrow.clockwise")
+                        .font(.caption2)
+                        .applyPulseSymbolEffect(isRefreshingShellConflicts)
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .disabled(isRefreshingShellConflicts)
+                .help(L10n.t(
+                    zhHans: "重新扫描 Shell 配置文件",
+                    zhHant: "重新掃描 Shell 設定檔",
+                    en: "Re-scan shell profile files",
+                    ru: "Повторно проверить файлы профиля Shell",
+                    lang
+                ))
+
+                Button {
+                    isShellConflictDismissed = true
+                } label: {
+                    Image(systemName: "xmark")
+                        .font(.caption2)
+                }
+                .buttonStyle(.borderless)
+                .controlSize(.small)
+                .foregroundStyle(.secondary)
+                .help(L10n.t(zhHans: "暂不提示", zhHant: "暫不提示", en: "Dismiss", ru: "Скрыть", lang))
+            }
+        }
+    }
+
+    private func refreshSystemProxySnapshot() {
+        systemProxySnapshot = SystemProxyReader.readCurrent()
+    }
+
+    private func refreshShellProxyConflicts(resetDismiss: Bool) {
+        guard !isRefreshingShellConflicts else { return }
+        isRefreshingShellConflicts = true
+        if resetDismiss {
+            isShellConflictDismissed = false
+        }
+        Task {
+            let detected = await Task.detached(priority: .utility) {
+                SystemProxyReader.detectShellProxyConflicts()
+            }.value
+            shellProxyConflicts = detected
+            isRefreshingShellConflicts = false
+        }
+    }
+
+    private func loadPasswordForActiveProfile(autoExpandIfConfigured: Bool) {
+        isLoadingPasswordFromStore = true
+        let loaded = ProxyCredentialStore.loadPassword(forProfileId: appModel.config.activeProfileId) ?? ""
+        socksPassword = loaded
+        isLoadingPasswordFromStore = false
+        if autoExpandIfConfigured && (!appModel.config.socksUsername.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !loaded.isEmpty) {
+            isSocksAuthExpanded = true
+        }
+    }
+
+    private func savePasswordForActiveProfile(_ password: String) {
+        do {
+            try ProxyCredentialStore.savePassword(password, forProfileId: appModel.config.activeProfileId)
+        } catch {
+            appModel.showErrorFeedback(error.localizedDescription)
+        }
+    }
+
+    private func scheduleUsernameSaveAndHealthCheck() {
+        usernameSaveTask?.cancel()
+        usernameSaveTask = Task {
+            try? await Task.sleep(nanoseconds: 350_000_000)
+            guard !Task.isCancelled else { return }
+            appModel.savePreferencesOnly()
+            appModel.checkProxyHealth()
+        }
+    }
+
+    private func switchToProfile(id: String) {
+        guard id != appModel.config.activeProfileId else { return }
+        appModel.config.syncActiveProfileFromTopLevelFields()
+        appModel.config.selectProfile(id: id)
+        loadPasswordForActiveProfile(autoExpandIfConfigured: false)
+        appModel.savePreferencesOnly()
+        appModel.scheduleProxyHealthCheck()
+    }
+
+    private func createProfileFromCurrentSettings() {
+        let trimmed = newProfileName.trimmingCharacters(in: .whitespacesAndNewlines)
+        let resolvedName = trimmed.isEmpty
+            ? L10n.t(
+                zhHans: "方案 \(appModel.config.profiles.count + 1)",
+                zhHant: "方案 \(appModel.config.profiles.count + 1)",
+                en: "Profile \(appModel.config.profiles.count + 1)",
+                ru: "Профиль \(appModel.config.profiles.count + 1)",
+                lang
+            )
+            : trimmed
+        appModel.config.syncActiveProfileFromTopLevelFields()
+        let trimmedUser = appModel.config.socksUsername.trimmingCharacters(in: .whitespacesAndNewlines)
+        let newProfile = ProxyProfile(
+            id: UUID().uuidString,
+            name: resolvedName,
+            host: appModel.config.host,
+            hookPort: appModel.config.hookPort,
+            envScheme: appModel.config.envScheme,
+            envPort: appModel.config.envPort,
+            noProxy: appModel.config.noProxy,
+            socksUsername: trimmedUser.isEmpty ? nil : trimmedUser
+        )
+        appModel.config.profiles.append(newProfile)
+        appModel.config.activeProfileId = newProfile.id
+        if !socksPassword.isEmpty {
+            savePasswordForActiveProfile(socksPassword)
+        }
+        showNewProfilePopover = false
+        appModel.savePreferencesOnly()
+        appModel.scheduleProxyHealthCheck()
+    }
+
+    private func commitRenameActiveProfile() {
+        let trimmed = renameProfileName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty,
+              let idx = appModel.config.profiles.firstIndex(where: { $0.id == appModel.config.activeProfileId }) else {
+            return
+        }
+        appModel.config.profiles[idx].name = trimmed
+        showRenameProfilePopover = false
+        appModel.savePreferencesOnly()
+    }
+
+    private func deleteActiveProfile() {
+        guard appModel.config.profiles.count > 1,
+              let idx = appModel.config.profiles.firstIndex(where: { $0.id == appModel.config.activeProfileId }) else {
+            return
+        }
+        let deletedId = appModel.config.profiles[idx].id
+        appModel.config.profiles.remove(at: idx)
+        ProxyCredentialStore.deletePassword(forProfileId: deletedId)
+        if let fallback = appModel.config.profiles.first {
+            appModel.config.selectProfile(id: fallback.id)
+        }
+        loadPasswordForActiveProfile(autoExpandIfConfigured: false)
+        appModel.savePreferencesOnly()
+        appModel.scheduleProxyHealthCheck()
+    }
+
+    private func copyCLIProxyCommand() {
+        let snapshot: SystemProxySnapshot? = (appModel.config.proxyMode == .followSystem)
+            ? SystemProxyReader.readCurrent()
+            : nil
+        if let snapshot {
+            systemProxySnapshot = snapshot
+        }
+        let resolved = snapshot?.resolved
+        let cmd = appModel.config.cliProxyExportCommand(
+            systemHost: resolved?.host,
+            systemHookPort: resolved?.hookPort,
+            systemEnvScheme: resolved?.envScheme,
+            systemEnvPort: resolved?.envPort
+        )
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(cmd, forType: .string)
+        let usesAuthPlaceholder = appModel.config.proxyMode == .manual
+            && !appModel.config.socksUsername.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        if usesAuthPlaceholder {
+            appModel.showSuccessFeedback(L10n.t(
+                zhHans: "已复制 CLI 代理命令（密码已用 <PASSWORD> 占位）。",
+                zhHant: "已複製 CLI 代理指令（密碼已用 <PASSWORD> 佔位）。",
+                en: "Copied CLI proxy command (password replaced with <PASSWORD>).",
+                ru: "Команда CLI прокси скопирована (пароль заменён на <PASSWORD>).",
+                lang
+            ))
+        } else {
+            appModel.showSuccessFeedback(L10n.t(
+                zhHans: "已复制 agy CLI 代理导出命令到剪贴板。",
+                zhHant: "已複製 agy CLI 代理匯出指令到剪貼簿。",
+                en: "Copied agy CLI proxy export command to clipboard.",
+                ru: "Команда экспорта прокси agy CLI скопирована в буфер обмена.",
+                lang
+            ))
+        }
+    }
+}
+
+private struct PilotSecureField: NSViewRepresentable {
+    let placeholder: String
+    @Binding var text: String
+
+    @Environment(\.isEnabled) private var isEnabled
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(text: $text)
+    }
+
+    func makeNSView(context: Context) -> NSSecureTextField {
+        let field = NSSecureTextField(frame: .zero)
+        field.placeholderString = placeholder
+        field.isBezeled = true
+        field.bezelStyle = .roundedBezel
+        field.isEditable = true
+        field.isSelectable = true
+        field.usesSingleLineMode = true
+        field.cell?.wraps = false
+        field.cell?.isScrollable = true
+        field.lineBreakMode = .byClipping
+        field.font = NSFont.monospacedSystemFont(ofSize: 12, weight: .regular)
+        field.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        field.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        field.delegate = context.coordinator
+        field.stringValue = text
+        field.isEnabled = isEnabled
+        context.coordinator.lastSyncedText = text
+        return field
+    }
+
+    func updateNSView(_ nsView: NSSecureTextField, context: Context) {
+        context.coordinator.text = $text
+        if nsView.placeholderString != placeholder {
+            nsView.placeholderString = placeholder
+        }
+        if nsView.isEnabled != isEnabled {
+            nsView.isEnabled = isEnabled
+        }
+        if text != context.coordinator.lastSyncedText || (nsView.currentEditor() == nil && nsView.stringValue != text) {
+            nsView.stringValue = text
+            context.coordinator.lastSyncedText = text
+        }
+    }
+
+    func sizeThatFits(_ proposal: ProposedViewSize, nsView: NSSecureTextField, context: Context) -> CGSize? {
+        CGSize(width: proposal.width ?? 160, height: 22)
+    }
+
+    final class Coordinator: NSObject, NSTextFieldDelegate {
+        var text: Binding<String>
+        var lastSyncedText = ""
+
+        init(text: Binding<String>) {
+            self.text = text
+        }
+
+        func controlTextDidChange(_ obj: Notification) {
+            guard let field = obj.object as? NSTextField else { return }
+            let next = field.stringValue
+            lastSyncedText = next
+            if text.wrappedValue != next {
+                text.wrappedValue = next
+            }
+        }
+
+        func control(_ control: NSControl, textView: NSTextView, doCommandBy commandSelector: Selector) -> Bool {
+            if commandSelector == #selector(NSResponder.insertNewline(_:))
+                || commandSelector == #selector(NSResponder.cancelOperation(_:)) {
+                control.window?.makeFirstResponder(nil)
+                return true
+            }
+            return false
+        }
     }
 }
