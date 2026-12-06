@@ -524,12 +524,34 @@ final class BuilderAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegat
 
 @MainActor
 final class StatusBarController: NSObject, NSPopoverDelegate, NSMenuDelegate {
+    struct OrderedStatusBarLayout: Equatable {
+        let items: [MenuBarDisplayItem]
+        let badgeKey: Int
+        let contextText: String?
+        let quotaRemainingPercent: Int?
+        let quotaWindowKind: QuotaWindowKind
+        let iconPosition: MenuBarIconPosition
+
+        var cacheKey: String {
+            let itemKeys = items.map(\.rawValue).joined(separator: ",")
+            return "\(iconPosition.rawValue)|\(itemKeys)|\(badgeKey)|\(contextText ?? "")|\(quotaRemainingPercent.map(String.init) ?? "")|\(quotaWindowKind.rawValue)"
+        }
+    }
+
+    private enum SpinnerRenderMode: Equatable {
+        case none
+        case leadingStandard(badgeKey: Int)
+        case orderedComposite(OrderedStatusBarLayout)
+    }
+
     nonisolated private static let spinnerFrameCount = 16
     private static let spinnerFrameInterval: TimeInterval = 1.0 / 12.0
     nonisolated static let singleSpinnerImageSize = NSSize(width: 32, height: 18)
     nonisolated static let badgedSpinnerImageSize = NSSize(width: 36, height: 18)
     private static var cachedBaseIcon: NSImage?
     private static var cachedSpinnerFrames: [Int: [NSImage]] = [:]
+    private static var cachedOrderedCompositeKey: String?
+    private static var cachedOrderedCompositeFrames: [NSImage] = []
 
     private let appModel: AppModel
     private let monitorStore: MonitorStore
@@ -545,6 +567,7 @@ final class StatusBarController: NSObject, NSPopoverDelegate, NSMenuDelegate {
     private var spinnerFrameIndex: Int = 0
     private var isShowingSpinner: Bool = false
     private var activeSpinnerCount: Int = 0
+    private var activeSpinnerMode: SpinnerRenderMode = .none
     private var lastAttributedTitleKey: String?
     nonisolated(unsafe) private var pendingSingleClickWorkItem: DispatchWorkItem?
     nonisolated(unsafe) private var globalPopoverMonitor: Any?
@@ -614,6 +637,7 @@ final class StatusBarController: NSObject, NSPopoverDelegate, NSMenuDelegate {
             stopSpinnerTimer()
             isShowingSpinner = false
             activeSpinnerCount = 0
+            activeSpinnerMode = .none
             lastAttributedTitleKey = nil
             cancelPendingSingleClick()
             closePopover()
@@ -642,47 +666,121 @@ final class StatusBarController: NSObject, NSPopoverDelegate, NSMenuDelegate {
         let config = appModel.config
         let isLive = monitorStore.liveHub != nil
         let runningCount = (isLive && config.showMenuBarRunningStatus) ? monitorStore.activeRunningSessionCount : 0
-        let contextTokens = isLive ? monitorStore.activeContext?.activeContextTokens : nil
+        let contextTokens = (isLive && config.showMenuBarContextUsage) ? monitorStore.activeContext?.activeContextTokens : nil
         let resolvedQuota = (isLive && config.showMenuBarQuotaPercent) ? monitorStore.resolvedMenuBarQuota(config: config) : nil
         let quotaPercent = resolvedQuota?.remainingPercent
         let quotaWindowKind = resolvedQuota?.windowKind ?? .unknown
-        let targetAttributedTitle = isLive
-            ? Self.makeMenuBarAttributedTitle(
-                contextTokens: contextTokens,
-                quotaRemainingPercent: quotaPercent,
-                quotaWindowKind: quotaWindowKind,
-                includeContext: config.showMenuBarContextUsage,
-                includeQuota: config.showMenuBarQuotaPercent
-            )
-            : NSAttributedString(string: "")
-        let titleKey = "\(isLive)|\(targetAttributedTitle.string)|\(quotaWindowKind.rawValue)|\(resolvedQuota?.poolKey ?? "")"
+        let order = MenuBarDisplayItem.normalizeOrder(config.menuBarDisplayOrder)
+        let iconPosition = config.menuBarIconPosition
 
-        if lastAttributedTitleKey != titleKey {
-            button.attributedTitle = targetAttributedTitle
-            lastAttributedTitleKey = titleKey
+        let visibleItems: [MenuBarDisplayItem] = order.filter { item in
+            switch item {
+            case .running:
+                return isLive && config.showMenuBarRunningStatus && runningCount > 0
+            case .context:
+                return isLive && config.showMenuBarContextUsage && contextTokens != nil
+            case .quota:
+                return isLive && config.showMenuBarQuotaPercent && quotaPercent != nil
+            }
         }
+
         let targetTooltip = monitorStore.menuBarTooltip(lang: config.appLanguage, config: config)
         if button.toolTip != targetTooltip {
             button.toolTip = targetTooltip
         }
 
-        let shouldShowSpinner = runningCount > 0
-        let badgeKey = Self.normalizedSpinnerBadgeKey(for: runningCount)
-        if shouldShowSpinner {
-            if !isShowingSpinner || activeSpinnerCount != badgeKey {
-                if !isShowingSpinner {
-                    spinnerFrameIndex = 0
+        let orderSignature = order.map(\.rawValue).joined(separator: ",")
+        let quotaPoolKey = resolvedQuota?.poolKey ?? ""
+
+        if visibleItems.contains(.running) {
+            let badgeKey = Self.normalizedSpinnerBadgeKey(for: runningCount)
+            if iconPosition == .leading && visibleItems.first == .running {
+                let targetAttributedTitle = Self.makeMenuBarAttributedTitle(
+                    contextTokens: contextTokens,
+                    quotaRemainingPercent: quotaPercent,
+                    quotaWindowKind: quotaWindowKind,
+                    includeContext: config.showMenuBarContextUsage,
+                    includeQuota: config.showMenuBarQuotaPercent,
+                    order: order,
+                    iconPosition: .leading
+                )
+                let targetImagePosition: NSControl.ImagePosition = targetAttributedTitle.length == 0 ? .imageOnly : .imageLeading
+                if button.imagePosition != targetImagePosition {
+                    button.imagePosition = targetImagePosition
                 }
-                isShowingSpinner = true
-                activeSpinnerCount = badgeKey
-                button.image = Self.spinnerStatusBarImage(frameIndex: spinnerFrameIndex, runningCount: runningCount)
+                let titleKey = "std|\(isLive)|\(iconPosition.rawValue)|\(orderSignature)|\(targetAttributedTitle.string)|\(quotaWindowKind.rawValue)|\(quotaPoolKey)"
+                if lastAttributedTitleKey != titleKey {
+                    button.attributedTitle = targetAttributedTitle
+                    lastAttributedTitleKey = titleKey
+                }
+                let targetMode = SpinnerRenderMode.leadingStandard(badgeKey: badgeKey)
+                if !isShowingSpinner || activeSpinnerMode != targetMode {
+                    if !isShowingSpinner {
+                        spinnerFrameIndex = 0
+                    }
+                    isShowingSpinner = true
+                    activeSpinnerCount = badgeKey
+                    activeSpinnerMode = targetMode
+                    button.image = Self.spinnerStatusBarImage(frameIndex: spinnerFrameIndex, runningCount: badgeKey)
+                }
+                startSpinnerTimerIfNeeded()
+            } else {
+                if button.imagePosition != .imageOnly {
+                    button.imagePosition = .imageOnly
+                }
+                let layout = OrderedStatusBarLayout(
+                    items: visibleItems,
+                    badgeKey: badgeKey,
+                    contextText: contextTokens.map { TokenFormatting.compactTokensShort($0) },
+                    quotaRemainingPercent: quotaPercent,
+                    quotaWindowKind: quotaWindowKind,
+                    iconPosition: iconPosition
+                )
+                let titleKey = "comp|\(layout.cacheKey)|\(quotaPoolKey)"
+                if lastAttributedTitleKey != titleKey {
+                    button.attributedTitle = NSAttributedString(string: "")
+                    lastAttributedTitleKey = titleKey
+                }
+                let targetMode = SpinnerRenderMode.orderedComposite(layout)
+                if !isShowingSpinner || activeSpinnerMode != targetMode {
+                    if !isShowingSpinner {
+                        spinnerFrameIndex = 0
+                    }
+                    isShowingSpinner = true
+                    activeSpinnerCount = badgeKey
+                    activeSpinnerMode = targetMode
+                    button.image = Self.orderedSpinnerStatusBarImage(frameIndex: spinnerFrameIndex, layout: layout)
+                }
+                startSpinnerTimerIfNeeded()
             }
-            startSpinnerTimerIfNeeded()
         } else {
+            let targetAttributedTitle = isLive
+                ? Self.makeMenuBarAttributedTitle(
+                    contextTokens: contextTokens,
+                    quotaRemainingPercent: quotaPercent,
+                    quotaWindowKind: quotaWindowKind,
+                    includeContext: config.showMenuBarContextUsage,
+                    includeQuota: config.showMenuBarQuotaPercent,
+                    order: order,
+                    iconPosition: iconPosition
+                )
+                : NSAttributedString(string: "")
+            let targetImagePosition: NSControl.ImagePosition = targetAttributedTitle.length == 0
+                ? .imageOnly
+                : (iconPosition == .leading ? .imageLeading : .imageTrailing)
+            if button.imagePosition != targetImagePosition {
+                button.imagePosition = targetImagePosition
+            }
+            let titleKey = "idle|\(isLive)|\(iconPosition.rawValue)|\(orderSignature)|\(targetAttributedTitle.string)|\(quotaWindowKind.rawValue)|\(quotaPoolKey)"
+            if lastAttributedTitleKey != titleKey {
+                button.attributedTitle = targetAttributedTitle
+                lastAttributedTitleKey = titleKey
+            }
             stopSpinnerTimer()
-            if isShowingSpinner || button.image == nil {
+            if isShowingSpinner || activeSpinnerMode != .none || button.image == nil {
                 isShowingSpinner = false
                 activeSpinnerCount = 0
+                activeSpinnerMode = .none
                 button.image = Self.makeStatusBarImage()
             }
         }
@@ -693,43 +791,60 @@ final class StatusBarController: NSObject, NSPopoverDelegate, NSMenuDelegate {
         quotaRemainingPercent: Int?,
         quotaWindowKind: QuotaWindowKind,
         includeContext: Bool,
-        includeQuota: Bool
+        includeQuota: Bool,
+        order: [MenuBarDisplayItem] = MenuBarDisplayItem.defaultOrder,
+        iconPosition: MenuBarIconPosition = .leading
     ) -> NSAttributedString {
         let contextText = (includeContext ? contextTokens : nil).map { TokenFormatting.compactTokensShort($0) }
         let quotaPct = includeQuota ? quotaRemainingPercent : nil
-        guard contextText != nil || quotaPct != nil else {
+        let mainFont = NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .medium)
+        let prefixFont = NSFont.monospacedDigitSystemFont(ofSize: 10.5, weight: .medium)
+
+        let orderedChunks: [NSAttributedString] = MenuBarDisplayItem.normalizeOrder(order).compactMap { item in
+            switch item {
+            case .running:
+                return nil
+            case .context:
+                guard let contextText else { return nil }
+                return NSAttributedString(string: contextText, attributes: [.font: mainFont])
+            case .quota:
+                guard let pct = quotaPct else { return nil }
+                let chunk = NSMutableAttributedString()
+                switch quotaWindowKind {
+                case .fiveHour:
+                    chunk.append(NSAttributedString(
+                        string: "5h ",
+                        attributes: [.font: prefixFont, .foregroundColor: NSColor.secondaryLabelColor]
+                    ))
+                case .weekly:
+                    chunk.append(NSAttributedString(
+                        string: "7d ",
+                        attributes: [.font: prefixFont, .foregroundColor: NSColor.secondaryLabelColor]
+                    ))
+                case .unknown:
+                    break
+                }
+                chunk.append(NSAttributedString(string: "\(pct)%", attributes: [.font: mainFont]))
+                return chunk
+            }
+        }
+
+        guard !orderedChunks.isEmpty else {
             return NSAttributedString(string: "")
         }
 
-        let mainFont = NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .medium)
-        let prefixFont = NSFont.monospacedDigitSystemFont(ofSize: 10.5, weight: .medium)
-        let result = NSMutableAttributedString(string: " ", attributes: [.font: mainFont])
-
-        if let contextText {
-            result.append(NSAttributedString(string: contextText, attributes: [.font: mainFont]))
+        let result = NSMutableAttributedString()
+        if iconPosition == .leading {
+            result.append(NSAttributedString(string: " ", attributes: [.font: mainFont]))
         }
-        if contextText != nil && quotaPct != nil {
-            result.append(NSAttributedString(
-                string: "\u{2009}·\u{2009}",
-                attributes: [.font: mainFont, .foregroundColor: NSColor.tertiaryLabelColor]
-            ))
-        }
-        if let pct = quotaPct {
-            switch quotaWindowKind {
-            case .fiveHour:
-                result.append(NSAttributedString(
-                    string: "5h ",
-                    attributes: [.font: prefixFont, .foregroundColor: NSColor.secondaryLabelColor]
-                ))
-            case .weekly:
-                result.append(NSAttributedString(
-                    string: "7d ",
-                    attributes: [.font: prefixFont, .foregroundColor: NSColor.secondaryLabelColor]
-                ))
-            case .unknown:
-                break
+        for (idx, chunk) in orderedChunks.enumerated() {
+            if idx > 0 {
+                result.append(NSAttributedString(string: "  ", attributes: [.font: mainFont]))
             }
-            result.append(NSAttributedString(string: "\(pct)%", attributes: [.font: mainFont]))
+            result.append(chunk)
+        }
+        if iconPosition == .trailing {
+            result.append(NSAttributedString(string: " ", attributes: [.font: mainFont]))
         }
         return result
     }
@@ -856,6 +971,231 @@ final class StatusBarController: NSObject, NSPopoverDelegate, NSMenuDelegate {
         return out
     }
 
+    private static func orderedSpinnerStatusBarImage(frameIndex: Int, layout: OrderedStatusBarLayout) -> NSImage {
+        let key = layout.cacheKey
+        if cachedOrderedCompositeKey == key, !cachedOrderedCompositeFrames.isEmpty {
+            let normalized = ((frameIndex % cachedOrderedCompositeFrames.count) + cachedOrderedCompositeFrames.count) % cachedOrderedCompositeFrames.count
+            return cachedOrderedCompositeFrames[normalized]
+        }
+        let base = makeStatusBarImage()
+        let frames = (0..<spinnerFrameCount).map { idx in
+            renderOrderedStatusBarImage(
+                baseImage: base,
+                frameIndex: idx,
+                items: layout.items,
+                runningCount: layout.badgeKey,
+                contextText: layout.contextText,
+                quotaRemainingPercent: layout.quotaRemainingPercent,
+                quotaWindowKind: layout.quotaWindowKind,
+                iconPosition: layout.iconPosition
+            )
+        }
+        cachedOrderedCompositeKey = key
+        cachedOrderedCompositeFrames = frames
+        let normalized = ((frameIndex % frames.count) + frames.count) % frames.count
+        return frames[normalized]
+    }
+
+    nonisolated static func renderOrderedStatusBarImage(
+        baseImage: NSImage?,
+        frameIndex: Int,
+        items: [MenuBarDisplayItem],
+        runningCount: Int = 1,
+        contextText: String?,
+        quotaRemainingPercent: Int?,
+        quotaWindowKind: QuotaWindowKind,
+        iconPosition: MenuBarIconPosition
+    ) -> NSImage {
+        enum Segment {
+            case baseIcon
+            case spinner
+            case textLine(CTLine, width: CGFloat)
+
+            var isBaseIcon: Bool {
+                if case .baseIcon = self { return true }
+                return false
+            }
+            var isSpinner: Bool {
+                if case .spinner = self { return true }
+                return false
+            }
+        }
+
+        let mainFont = NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .medium)
+        let prefixFont = NSFont.monospacedDigitSystemFont(ofSize: 10.5, weight: .medium)
+        let showBadge = runningCount >= 2
+        let spinnerWidth: CGFloat = showBadge ? 14.0 : 10.0
+
+        var itemSegments: [Segment] = []
+        for item in items {
+            switch item {
+            case .running:
+                itemSegments.append(.spinner)
+            case .context:
+                guard let contextText, !contextText.isEmpty else { continue }
+                let attr = NSAttributedString(
+                    string: contextText,
+                    attributes: [.font: mainFont, .foregroundColor: NSColor.black]
+                )
+                let line = CTLineCreateWithAttributedString(attr)
+                let width = ceil(CGFloat(CTLineGetTypographicBounds(line, nil, nil, nil)))
+                itemSegments.append(.textLine(line, width: width))
+            case .quota:
+                guard let pct = quotaRemainingPercent else { continue }
+                let attr = NSMutableAttributedString()
+                switch quotaWindowKind {
+                case .fiveHour:
+                    attr.append(NSAttributedString(
+                        string: "5h ",
+                        attributes: [.font: prefixFont, .foregroundColor: NSColor.black.withAlphaComponent(0.58)]
+                    ))
+                case .weekly:
+                    attr.append(NSAttributedString(
+                        string: "7d ",
+                        attributes: [.font: prefixFont, .foregroundColor: NSColor.black.withAlphaComponent(0.58)]
+                    ))
+                case .unknown:
+                    break
+                }
+                attr.append(NSAttributedString(
+                    string: "\(pct)%",
+                    attributes: [.font: mainFont, .foregroundColor: NSColor.black]
+                ))
+                let line = CTLineCreateWithAttributedString(attr)
+                let width = ceil(CGFloat(CTLineGetTypographicBounds(line, nil, nil, nil)))
+                itemSegments.append(.textLine(line, width: width))
+            }
+        }
+
+        let allSegments: [Segment] = iconPosition == .leading
+            ? [.baseIcon] + itemSegments
+            : itemSegments + [.baseIcon]
+
+        func gapBetween(_ lhs: Segment, _ rhs: Segment) -> CGFloat {
+            if (lhs.isBaseIcon && rhs.isSpinner) || (lhs.isSpinner && rhs.isBaseIcon) {
+                return 4.5
+            }
+            if lhs.isBaseIcon || rhs.isBaseIcon {
+                return 5.0
+            }
+            return 6.5
+        }
+
+        func segmentWidth(_ seg: Segment) -> CGFloat {
+            switch seg {
+            case .baseIcon:
+                return 18.0
+            case .spinner:
+                return spinnerWidth
+            case .textLine(_, let w):
+                return w
+            }
+        }
+
+        var xPositions: [CGFloat] = []
+        var cursorX: CGFloat = 0
+        for (idx, seg) in allSegments.enumerated() {
+            if idx > 0 {
+                cursorX += gapBetween(allSegments[idx - 1], seg)
+            }
+            xPositions.append(cursorX)
+            cursorX += segmentWidth(seg)
+        }
+
+        let canvasWidth = max(18, Int(ceil(cursorX)))
+        let size = NSSize(width: canvasWidth, height: 18)
+        let out = NSImage(size: size)
+        let normalized = ((frameIndex % spinnerFrameCount) + spinnerFrameCount) % spinnerFrameCount
+        let startAngle = CGFloat.pi / 2 - CGFloat(normalized) * (2 * CGFloat.pi / CGFloat(spinnerFrameCount))
+        let sweep = CGFloat(240.0 * .pi / 180.0)
+        let spinnerRadius: CGFloat = showBadge ? 6.0 : 4.0
+        let baselineY = floor(((18.0 - mainFont.capHeight) / 2.0) * 2.0) / 2.0
+
+        for scale in [2, 3] {
+            let pxW = canvasWidth * scale
+            let pxH = 18 * scale
+            guard let rep = NSBitmapImageRep(
+                bitmapDataPlanes: nil,
+                pixelsWide: pxW,
+                pixelsHigh: pxH,
+                bitsPerSample: 8,
+                samplesPerPixel: 4,
+                hasAlpha: true,
+                isPlanar: false,
+                colorSpaceName: .deviceRGB,
+                bytesPerRow: 0,
+                bitsPerPixel: 0
+            ), let ctx = NSGraphicsContext(bitmapImageRep: rep) else {
+                continue
+            }
+            rep.size = size
+
+            NSGraphicsContext.saveGraphicsState()
+            NSGraphicsContext.current = ctx
+            let cg = ctx.cgContext
+            cg.scaleBy(x: CGFloat(scale), y: CGFloat(scale))
+
+            for (idx, seg) in allSegments.enumerated() {
+                let x = xPositions[idx]
+                switch seg {
+                case .baseIcon:
+                    if let baseImage {
+                        baseImage.draw(
+                            in: NSRect(x: x, y: 0, width: 18, height: 18),
+                            from: .zero,
+                            operation: .sourceOver,
+                            fraction: 1.0
+                        )
+                    }
+                case .spinner:
+                    let center = CGPoint(x: x + spinnerWidth / 2.0, y: 9.0)
+                    cg.setLineWidth(showBadge ? 1.1 : 1.15)
+                    cg.setStrokeColor(NSColor.black.withAlphaComponent(0.22).cgColor)
+                    cg.addArc(center: center, radius: spinnerRadius, startAngle: 0, endAngle: 2 * CGFloat.pi, clockwise: false)
+                    cg.strokePath()
+
+                    cg.setLineWidth(showBadge ? 1.25 : 1.3)
+                    cg.setLineCap(.round)
+                    cg.setStrokeColor(NSColor.black.cgColor)
+                    cg.addArc(
+                        center: center,
+                        radius: spinnerRadius,
+                        startAngle: startAngle,
+                        endAngle: startAngle - sweep,
+                        clockwise: true
+                    )
+                    cg.strokePath()
+
+                    if showBadge {
+                        let badgeText = runningCount >= 10 ? "9+" : "\(runningCount)"
+                        let fontSize: CGFloat = runningCount >= 10 ? 7.0 : 8.5
+                        let badgeFont = NSFont.monospacedDigitSystemFont(ofSize: fontSize, weight: .bold)
+                        let badgeAttr = NSAttributedString(
+                            string: badgeText,
+                            attributes: [.font: badgeFont, .foregroundColor: NSColor.black]
+                        )
+                        let badgeLine = CTLineCreateWithAttributedString(badgeAttr)
+                        let badgeBounds = CTLineGetBoundsWithOptions(badgeLine, .useGlyphPathBounds)
+                        cg.textMatrix = .identity
+                        cg.textPosition = CGPoint(x: center.x - badgeBounds.midX, y: center.y - badgeBounds.midY)
+                        CTLineDraw(badgeLine, cg)
+                    }
+                case .textLine(let line, _):
+                    cg.textMatrix = .identity
+                    cg.textPosition = CGPoint(x: x, y: baselineY)
+                    CTLineDraw(line, cg)
+                }
+            }
+
+            NSGraphicsContext.restoreGraphicsState()
+            out.addRepresentation(rep)
+        }
+
+        out.isTemplate = true
+        out.accessibilityDescription = "Antigravity Pilot"
+        return out
+    }
+
     private func startSpinnerTimerIfNeeded() {
         guard spinnerTimer == nil else { return }
         guard !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else { return }
@@ -863,10 +1203,20 @@ final class StatusBarController: NSObject, NSPopoverDelegate, NSMenuDelegate {
             Task { @MainActor [weak self] in
                 guard let self, self.isShowingSpinner, let button = self.statusItem?.button else { return }
                 self.spinnerFrameIndex = (self.spinnerFrameIndex + 1) % Self.spinnerFrameCount
-                button.image = Self.spinnerStatusBarImage(
-                    frameIndex: self.spinnerFrameIndex,
-                    runningCount: self.activeSpinnerCount
-                )
+                switch self.activeSpinnerMode {
+                case .leadingStandard(let badgeKey):
+                    button.image = Self.spinnerStatusBarImage(
+                        frameIndex: self.spinnerFrameIndex,
+                        runningCount: badgeKey
+                    )
+                case .orderedComposite(let layout):
+                    button.image = Self.orderedSpinnerStatusBarImage(
+                        frameIndex: self.spinnerFrameIndex,
+                        layout: layout
+                    )
+                case .none:
+                    break
+                }
             }
         }
         timer.tolerance = 0.02
@@ -2508,12 +2858,109 @@ enum SmokeTestRunner {
             includeContext: false,
             includeQuota: false
         )
+        let attrLeadingReversed = StatusBarController.makeMenuBarAttributedTitle(
+            contextTokens: 148_000,
+            quotaRemainingPercent: 39,
+            quotaWindowKind: .fiveHour,
+            includeContext: true,
+            includeQuota: true,
+            order: [.quota, .context, .running],
+            iconPosition: .leading
+        )
+        let attrTrailingDefault = StatusBarController.makeMenuBarAttributedTitle(
+            contextTokens: 148_000,
+            quotaRemainingPercent: 39,
+            quotaWindowKind: .fiveHour,
+            includeContext: true,
+            includeQuota: true,
+            order: MenuBarDisplayItem.defaultOrder,
+            iconPosition: .trailing
+        )
+        let attrTrailingReversed = StatusBarController.makeMenuBarAttributedTitle(
+            contextTokens: 148_000,
+            quotaRemainingPercent: 39,
+            quotaWindowKind: .fiveHour,
+            includeContext: true,
+            includeQuota: true,
+            order: [.quota, .context],
+            iconPosition: .trailing
+        )
         check(
-            attrWeekly.string == " 148K\u{2009}·\u{2009}7d 39%"
-                && attrFiveHour.string == " 148K\u{2009}·\u{2009}5h 39%"
+            attrWeekly.string == " 148K  7d 39%"
+                && attrFiveHour.string == " 148K  5h 39%"
                 && attrQuotaOnly.string == " 7d 39%"
-                && attrEmpty.string == "",
-            "StatusBarController.makeMenuBarAttributedTitle formats hierarchical 148K · 7d 39% / 5h 39% strings"
+                && attrEmpty.string == ""
+                && attrLeadingReversed.string == " 5h 39%  148K"
+                && attrTrailingDefault.string == "148K  5h 39% "
+                && attrTrailingReversed.string == "5h 39%  148K ",
+            "StatusBarController.makeMenuBarAttributedTitle formats whitespace-separated ordered strings for leading & trailing icon positions"
+        )
+
+        let compMiddle0 = StatusBarController.renderOrderedStatusBarImage(
+            baseImage: nil,
+            frameIndex: 0,
+            items: [.context, .running, .quota],
+            runningCount: 1,
+            contextText: "148K",
+            quotaRemainingPercent: 39,
+            quotaWindowKind: .fiveHour,
+            iconPosition: .leading
+        )
+        let compMiddle4 = StatusBarController.renderOrderedStatusBarImage(
+            baseImage: nil,
+            frameIndex: 4,
+            items: [.context, .running, .quota],
+            runningCount: 1,
+            contextText: "148K",
+            quotaRemainingPercent: 39,
+            quotaWindowKind: .fiveHour,
+            iconPosition: .leading
+        )
+        let compTrailing1 = StatusBarController.renderOrderedStatusBarImage(
+            baseImage: nil,
+            frameIndex: 0,
+            items: [.context, .quota, .running],
+            runningCount: 1,
+            contextText: "148K",
+            quotaRemainingPercent: 39,
+            quotaWindowKind: .weekly,
+            iconPosition: .trailing
+        )
+        let compTrailing2 = StatusBarController.renderOrderedStatusBarImage(
+            baseImage: nil,
+            frameIndex: 0,
+            items: [.context, .quota, .running],
+            runningCount: 2,
+            contextText: "148K",
+            quotaRemainingPercent: 39,
+            quotaWindowKind: .weekly,
+            iconPosition: .trailing
+        )
+        let compMidReps0 = compMiddle0.representations.compactMap { $0 as? NSBitmapImageRep }
+        let compMidReps4 = compMiddle4.representations.compactMap { $0 as? NSBitmapImageRep }
+        let compTrailReps1 = compTrailing1.representations.compactMap { $0 as? NSBitmapImageRep }
+        let compTrailReps2 = compTrailing2.representations.compactMap { $0 as? NSBitmapImageRep }
+        let has2xAnd3xMid = compMidReps0.contains { $0.pixelsWide == Int(compMiddle0.size.width) * 2 && $0.pixelsHigh == 36 }
+            && compMidReps0.contains { $0.pixelsWide == Int(compMiddle0.size.width) * 3 && $0.pixelsHigh == 54 }
+        let has2xAnd3xTrail2 = compTrailReps2.contains { $0.pixelsWide == Int(compTrailing2.size.width) * 2 && $0.pixelsHigh == 36 }
+            && compTrailReps2.contains { $0.pixelsWide == Int(compTrailing2.size.width) * 3 && $0.pixelsHigh == 54 }
+        let compMidTiff0 = compMidReps0.first(where: { $0.pixelsHigh == 36 })?.tiffRepresentation
+        let compMidTiff4 = compMidReps4.first(where: { $0.pixelsHigh == 36 })?.tiffRepresentation
+        check(
+            compMiddle0.isTemplate
+                && compMiddle4.isTemplate
+                && compTrailing1.isTemplate
+                && compTrailing2.isTemplate
+                && compMiddle0.size.height == 18
+                && compTrailing2.size.height == 18
+                && compTrailing2.size.width > compTrailing1.size.width
+                && has2xAnd3xMid
+                && has2xAnd3xTrail2
+                && !compTrailReps1.isEmpty
+                && compMidTiff0 != nil
+                && compMidTiff4 != nil
+                && compMidTiff0 != compMidTiff4,
+            "StatusBarController.renderOrderedStatusBarImage renders 2x/3x template composites for middle/trailing spinner & trailing icon"
         )
 
         // 32. Granular menu bar display flags, legacy migration & filtered metrics formatting
@@ -2522,8 +2969,10 @@ enum SmokeTestRunner {
             defaultMenuCfg.showMenuBarRunningStatus
                 && defaultMenuCfg.showMenuBarContextUsage
                 && defaultMenuCfg.showMenuBarQuotaPercent
-                && defaultMenuCfg.hasAnyMenuBarContent,
-            "ProxyConfig defaults all 3 menu bar display options to enabled"
+                && defaultMenuCfg.hasAnyMenuBarContent
+                && defaultMenuCfg.menuBarDisplayOrder == MenuBarDisplayItem.defaultOrder
+                && defaultMenuCfg.menuBarIconPosition == .leading,
+            "ProxyConfig defaults all 3 menu bar display options, order [.running, .context, .quota], and .leading icon"
         )
 
         let legacyOffJSON = """
@@ -2535,14 +2984,27 @@ enum SmokeTestRunner {
                 && legacyDecoded?.showMenuBarRunningStatus == false
                 && legacyDecoded?.showMenuBarContextUsage == false
                 && legacyDecoded?.showMenuBarQuotaPercent == false
-                && legacyDecoded?.hasAnyMenuBarContent == false,
-            "ProxyConfig migrates legacy showMenuBarMetrics=false to all 3 granular flags"
+                && legacyDecoded?.hasAnyMenuBarContent == false
+                && legacyDecoded?.menuBarDisplayOrder == MenuBarDisplayItem.defaultOrder
+                && legacyDecoded?.menuBarIconPosition == .leading,
+            "ProxyConfig migrates legacy JSON without order/iconPosition to defaults while preserving granular flags"
+        )
+
+        let dupOrderJSON = """
+        {"host":"127.0.0.1","hookPort":7890,"envScheme":"http","envPort":7890,"menuBarDisplayOrder":["quota","quota"]}
+        """
+        let dupOrderDecoded = try? JSONDecoder().decode(ProxyConfig.self, from: Data(dupOrderJSON.utf8))
+        check(
+            dupOrderDecoded?.menuBarDisplayOrder == [.quota, .running, .context],
+            "ProxyConfig deduplicates and completes partial menuBarDisplayOrder via normalizeOrder"
         )
 
         var customMenuCfg = ProxyConfig.defaultConfig
         customMenuCfg.showMenuBarRunningStatus = false
         customMenuCfg.showMenuBarContextUsage = true
         customMenuCfg.showMenuBarQuotaPercent = false
+        customMenuCfg.menuBarDisplayOrder = [.context, .quota, .running]
+        customMenuCfg.menuBarIconPosition = .trailing
         customMenuCfg.syncMenuBarMetricsMasterFlag()
         let encodedCustom = try? JSONEncoder().encode(customMenuCfg)
         let decodedCustom = encodedCustom.flatMap { try? JSONDecoder().decode(ProxyConfig.self, from: $0) }
@@ -2550,8 +3012,72 @@ enum SmokeTestRunner {
             decodedCustom?.showMenuBarRunningStatus == false
                 && decodedCustom?.showMenuBarContextUsage == true
                 && decodedCustom?.showMenuBarQuotaPercent == false
-                && decodedCustom?.showMenuBarMetrics == true,
-            "ProxyConfig round-trips granular menu bar flags and syncs master flag"
+                && decodedCustom?.showMenuBarMetrics == true
+                && decodedCustom?.menuBarDisplayOrder == [.context, .quota, .running]
+                && decodedCustom?.menuBarIconPosition == .trailing,
+            "ProxyConfig round-trips granular menu bar flags, custom order, and trailing icon position"
+        )
+
+        let zhWidths: [MenuBarDisplayItem: CGFloat] = [.context: 74, .quota: 88, .running: 88]
+        let zhLeftStep = MenuBarOrderDragMath.resolveDragStep(
+            order: [.context, .quota, .running],
+            draggingItem: .quota,
+            rawMidX: 75,
+            widths: zhWidths
+        )
+        let zhExtremeLeftStep = MenuBarOrderDragMath.resolveDragStep(
+            order: [.context, .quota, .running],
+            draggingItem: .quota,
+            rawMidX: 10,
+            widths: zhWidths
+        )
+        let zhHysteresisHold = MenuBarOrderDragMath.resolveDragStep(
+            order: [.quota, .context, .running],
+            draggingItem: .quota,
+            rawMidX: 85,
+            widths: zhWidths
+        )
+        let zhReturnStep = MenuBarOrderDragMath.resolveDragStep(
+            order: [.quota, .context, .running],
+            draggingItem: .quota,
+            rawMidX: 90,
+            widths: zhWidths
+        )
+        let zhRightStep = MenuBarOrderDragMath.resolveDragStep(
+            order: [.context, .quota, .running],
+            draggingItem: .quota,
+            rawMidX: 180,
+            widths: zhWidths
+        )
+        let enWidths: [MenuBarDisplayItem: CGFloat] = [.running: 82, .context: 82, .quota: 70]
+        let enMiddleRightStep = MenuBarOrderDragMath.resolveDragStep(
+            order: [.running, .context, .quota],
+            draggingItem: .context,
+            rawMidX: 205,
+            widths: enWidths
+        )
+        let fastSweepStep = MenuBarOrderDragMath.resolveDragStep(
+            order: [.running, .context, .quota],
+            draggingItem: .running,
+            rawMidX: 240,
+            widths: enWidths
+        )
+        check(
+            zhLeftStep.didSwap
+                && zhLeftStep.order == [.quota, .context, .running]
+                && zhExtremeLeftStep.didSwap
+                && zhExtremeLeftStep.order == [.quota, .context, .running]
+                && !zhHysteresisHold.didSwap
+                && zhHysteresisHold.order == [.quota, .context, .running]
+                && zhReturnStep.didSwap
+                && zhReturnStep.order == [.context, .quota, .running]
+                && zhRightStep.didSwap
+                && zhRightStep.order == [.context, .running, .quota]
+                && enMiddleRightStep.didSwap
+                && enMiddleRightStep.order == [.running, .quota, .context]
+                && fastSweepStep.didSwap
+                && fastSweepStep.order == [.context, .quota, .running],
+            "MenuBarOrderDragMath swaps unequal-width middle items left/right, prevents oscillation, and handles fast multi-slot sweeps"
         )
 
         check(

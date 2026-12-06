@@ -381,8 +381,6 @@ struct ProxyConfigView: View {
                     manualProxySection
                 }
 
-                Spacer(minLength: 2)
-
                 HStack(spacing: 5) {
                     Image(systemName: "link")
                         .font(.system(size: 9.5, weight: .medium))

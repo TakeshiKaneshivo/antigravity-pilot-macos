@@ -157,6 +157,85 @@ struct ProxyProfile: Codable, Equatable, Identifiable, Sendable {
     }
 }
 
+enum MenuBarDisplayItem: String, Codable, Equatable, CaseIterable, Identifiable, Sendable {
+    case running
+    case context
+    case quota
+
+    var id: String { rawValue }
+
+    static let defaultOrder: [MenuBarDisplayItem] = [.running, .context, .quota]
+
+    static func normalizeOrder(_ raw: [MenuBarDisplayItem]?) -> [MenuBarDisplayItem] {
+        var seen = Set<MenuBarDisplayItem>()
+        var result: [MenuBarDisplayItem] = []
+        for item in raw ?? [] where seen.insert(item).inserted {
+            result.append(item)
+        }
+        for item in defaultOrder where seen.insert(item).inserted {
+            result.append(item)
+        }
+        return result
+    }
+
+    func displayName(in lang: AppLanguage) -> String {
+        switch self {
+        case .running:
+            return L10n.t(
+                zhHans: "运行状态",
+                zhHant: "執行狀態",
+                en: "Running",
+                ru: "Статус",
+                lang
+            )
+        case .context:
+            return L10n.t(
+                zhHans: "上下文",
+                zhHant: "上下文",
+                en: "Context",
+                ru: "Контекст",
+                lang
+            )
+        case .quota:
+            return L10n.t(
+                zhHans: "剩余配额",
+                zhHant: "剩餘配額",
+                en: "Quota",
+                ru: "Квота",
+                lang
+            )
+        }
+    }
+}
+
+enum MenuBarIconPosition: String, Codable, Equatable, CaseIterable, Identifiable, Sendable {
+    case leading
+    case trailing
+
+    var id: String { rawValue }
+
+    func displayName(in lang: AppLanguage) -> String {
+        switch self {
+        case .leading:
+            return L10n.t(
+                zhHans: "左侧",
+                zhHant: "左側",
+                en: "Left",
+                ru: "Слева",
+                lang
+            )
+        case .trailing:
+            return L10n.t(
+                zhHans: "右侧",
+                zhHant: "右側",
+                en: "Right",
+                ru: "Справа",
+                lang
+            )
+        }
+    }
+}
+
 struct ProxyConfig: Codable, Equatable {
     static let defaultNoProxy = "localhost,127.0.0.1,::1,127.0.0.0/8,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,*.local,<local>"
 
@@ -171,6 +250,8 @@ struct ProxyConfig: Codable, Equatable {
     var showMenuBarRunningStatus: Bool
     var showMenuBarContextUsage: Bool
     var showMenuBarQuotaPercent: Bool
+    var menuBarDisplayOrder: [MenuBarDisplayItem]
+    var menuBarIconPosition: MenuBarIconPosition
     var menuBarQuotaMode: MenuBarQuotaMonitorMode
     var excludedMenuBarQuotaKeys: [String]
     var appLanguage: AppLanguage
@@ -218,6 +299,33 @@ struct ProxyConfig: Codable, Equatable {
         }
     }
 
+    func isMenuBarItemEnabled(_ item: MenuBarDisplayItem) -> Bool {
+        switch item {
+        case .running:
+            return showMenuBarRunningStatus
+        case .context:
+            return showMenuBarContextUsage
+        case .quota:
+            return showMenuBarQuotaPercent
+        }
+    }
+
+    mutating func toggleMenuBarItem(_ item: MenuBarDisplayItem) {
+        switch item {
+        case .running:
+            showMenuBarRunningStatus.toggle()
+        case .context:
+            showMenuBarContextUsage.toggle()
+        case .quota:
+            showMenuBarQuotaPercent.toggle()
+        }
+        syncMenuBarMetricsMasterFlag()
+    }
+
+    var enabledMenuBarDisplayItems: [MenuBarDisplayItem] {
+        MenuBarDisplayItem.normalizeOrder(menuBarDisplayOrder).filter { isMenuBarItemEnabled($0) }
+    }
+
     func isMenuBarQuotaKeyIncluded(_ key: String) -> Bool {
         !excludedMenuBarQuotaKeys.contains(key)
     }
@@ -256,6 +364,8 @@ struct ProxyConfig: Codable, Equatable {
         showMenuBarRunningStatus: true,
         showMenuBarContextUsage: true,
         showMenuBarQuotaPercent: true,
+        menuBarDisplayOrder: MenuBarDisplayItem.defaultOrder,
+        menuBarIconPosition: .leading,
         menuBarQuotaMode: .followActiveSession,
         excludedMenuBarQuotaKeys: [],
         appLanguage: .system,
@@ -290,6 +400,8 @@ struct ProxyConfig: Codable, Equatable {
         showMenuBarRunningStatus: Bool = true,
         showMenuBarContextUsage: Bool = true,
         showMenuBarQuotaPercent: Bool = true,
+        menuBarDisplayOrder: [MenuBarDisplayItem] = MenuBarDisplayItem.defaultOrder,
+        menuBarIconPosition: MenuBarIconPosition = .leading,
         menuBarQuotaMode: MenuBarQuotaMonitorMode = .followActiveSession,
         excludedMenuBarQuotaKeys: [String] = [],
         appLanguage: AppLanguage = .system,
@@ -322,6 +434,8 @@ struct ProxyConfig: Codable, Equatable {
         self.showMenuBarRunningStatus = showMenuBarRunningStatus
         self.showMenuBarContextUsage = showMenuBarContextUsage
         self.showMenuBarQuotaPercent = showMenuBarQuotaPercent
+        self.menuBarDisplayOrder = MenuBarDisplayItem.normalizeOrder(menuBarDisplayOrder)
+        self.menuBarIconPosition = menuBarIconPosition
         self.menuBarQuotaMode = menuBarQuotaMode
         self.excludedMenuBarQuotaKeys = Array(Set(excludedMenuBarQuotaKeys)).sorted()
         self.appLanguage = appLanguage
@@ -367,6 +481,8 @@ struct ProxyConfig: Codable, Equatable {
         case showMenuBarRunningStatus
         case showMenuBarContextUsage
         case showMenuBarQuotaPercent
+        case menuBarDisplayOrder
+        case menuBarIconPosition
         case menuBarQuotaMode
         case excludedMenuBarQuotaKeys
         case appLanguage
@@ -411,6 +527,9 @@ struct ProxyConfig: Codable, Equatable {
         showMenuBarContextUsage = try container.decodeIfPresent(Bool.self, forKey: .showMenuBarContextUsage) ?? legacyMetrics
         showMenuBarQuotaPercent = try container.decodeIfPresent(Bool.self, forKey: .showMenuBarQuotaPercent) ?? legacyMetrics
         showMenuBarMetrics = showMenuBarRunningStatus || showMenuBarContextUsage || showMenuBarQuotaPercent
+        let rawOrder = try? container.decodeIfPresent([MenuBarDisplayItem].self, forKey: .menuBarDisplayOrder)
+        menuBarDisplayOrder = MenuBarDisplayItem.normalizeOrder(rawOrder)
+        menuBarIconPosition = (try? container.decodeIfPresent(MenuBarIconPosition.self, forKey: .menuBarIconPosition)) ?? .leading
         menuBarQuotaMode = (try? container.decodeIfPresent(MenuBarQuotaMonitorMode.self, forKey: .menuBarQuotaMode)) ?? .followActiveSession
         let rawExcluded = (try? container.decodeIfPresent([String].self, forKey: .excludedMenuBarQuotaKeys)) ?? []
         excludedMenuBarQuotaKeys = Array(Set(rawExcluded)).sorted()
@@ -460,6 +579,8 @@ struct ProxyConfig: Codable, Equatable {
         try container.encode(showMenuBarRunningStatus, forKey: .showMenuBarRunningStatus)
         try container.encode(showMenuBarContextUsage, forKey: .showMenuBarContextUsage)
         try container.encode(showMenuBarQuotaPercent, forKey: .showMenuBarQuotaPercent)
+        try container.encode(MenuBarDisplayItem.normalizeOrder(menuBarDisplayOrder), forKey: .menuBarDisplayOrder)
+        try container.encode(menuBarIconPosition, forKey: .menuBarIconPosition)
         try container.encode(menuBarQuotaMode, forKey: .menuBarQuotaMode)
         try container.encode(excludedMenuBarQuotaKeys, forKey: .excludedMenuBarQuotaKeys)
         try container.encode(appLanguage, forKey: .appLanguage)

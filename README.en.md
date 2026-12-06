@@ -72,8 +72,8 @@ A **zero-intrusion**, 100% native macOS companion for Antigravity. Route Antigra
 - **100% Native Live Monitor & Privacy Masking**: Expands Context Breakdown by default and tracks the `>200K` tier mark, compaction count, multi-model traces, step filters (anomalies / low cache / `>200K`), TTFT, generation speed, and dual-window (`5h` / `7d`) quota pools, with global privacy masking (`⇧⌘M`).
 - **Usage Heatmap, Deep Telemetry & Cost Ranking**: 20-week heatmap, 14-day trend & 24h hourly rhythm toggle, Agent tool-call matrix (`tool_calls`), Project workspace drilldown, and Desktop + `agy` CLI + Gemini CLI source filtering with cache savings and `>200K` tiered premium analysis (synced with 4 Morandi palettes to the in-app dashboard).
 - **Long-Task Guardian & Smart Notifications**: 6 independent toggles in **Settings**: IOKit idle-sleep prevention while running (display may sleep), task complete/error (with 3-layer Subagent/Swarm child-task filtering), input/approval needed, quota pool recovery, and low-quota (`≤20%`) alert enabled by default, plus opt-in high-context alert (`≥80%` / `>200K`, off by default) via instant `hooks.json` + polling fallback.
-- **Dual-View Menu Bar & In-App Plugin**: Minimizes to the menu bar with GUI-clickable **Live / Today** views (profile quick-switch, today's cache hit rate, 24h mini rhythm), native update alerts, and an embedded 0-token in-app dashboard.
-- **Safe Maintenance & 4 Languages**: Allowlisted Trash-based cache cleanup with one-click restore, config backup/restore, redacted diagnostics export, direct/proxy SHA-256 self-updates, 3 copy icon styles (Badged / Original / Pilot), and 4-language UI (`简体中文` / `繁體中文` / `English` / `Русский`).
+- **Dual-View Menu Bar & In-App Plugin**: Minimizes to the menu bar with per-item toggles, drag-to-reorder metrics, left/right Pilot icon placement, GUI-clickable **Live / Today** views (profile quick-switch, today's cache hit rate, 24h mini rhythm), native update alerts, and an embedded 0-token in-app dashboard.
+- **Safe Maintenance & 4 Languages**: Opt-in persistent local code signing (preserves macOS folder permissions across rebuilds), allowlisted Trash-based cache cleanup with one-click restore, config backup/restore, redacted diagnostics export, direct/proxy SHA-256 self-updates, 3 copy icon styles (Badged / Original / Pilot), and 4-language UI (`简体中文` / `繁體中文` / `English` / `Русский`).
 
 ---
 
@@ -136,7 +136,7 @@ Open `/Applications/Antigravity Pilot.app` to access five native tabs: **Proxy O
 ### Step 3: Single-Icon Dock Launch & Menu Bar Companion
 
 1. Once the proxied Antigravity opens, right-click its running Dock icon → **Options → Keep in Dock** (unpin the original icon to avoid launching it by mistake).
-2. Closing `Antigravity Pilot` minimizes it to the menu bar (keeping only Antigravity in the Dock), showing compact metrics like `② 148K · 5h 39%` (customizable in **Settings**) with a quick popover.
+2. Closing `Antigravity Pilot` minimizes it to the menu bar (keeping only Antigravity in the Dock), showing compact metrics like `② 148K  5h 39%` (toggle, drag-reorder, and switch icon left/right in **Settings**) with a quick popover.
 3. Configuration is saved at `~/Library/Application Support/Antigravity Pilot/config.json`.
 
 ---

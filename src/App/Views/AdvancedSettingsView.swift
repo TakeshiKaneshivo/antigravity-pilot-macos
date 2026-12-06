@@ -61,6 +61,9 @@ struct AdvancedSettingsView: View {
         .onChange(of: appModel.config.menuBarQuotaMode) { _ in
             appModel.savePreferencesOnly()
         }
+        .onChange(of: appModel.config.menuBarIconPosition) { _ in
+            appModel.savePreferencesOnly()
+        }
         .onChange(of: appModel.config.preventSleepWhileRunning) { _ in
             appModel.savePreferencesOnly()
         }
@@ -274,77 +277,68 @@ struct AdvancedSettingsView: View {
                     }
 
                     if appModel.config.enableMenuBarMonitor {
-                        HStack(spacing: 8) {
-                            HStack(spacing: 6) {
-                                Text(L10n.t(
-                                    zhHans: "菜单栏显示内容",
-                                    zhHant: "選單列顯示內容",
-                                    en: "Menu Bar Display",
-                                    ru: "Строка меню",
-                                    lang
-                                ))
-                                .font(.callout)
-                                .lineLimit(1)
-
-                                Text(menuBarPreviewText)
-                                    .font(.system(.caption2, design: .monospaced))
-                                    .foregroundStyle(.secondary)
-                                    .padding(.horizontal, 6)
-                                    .padding(.vertical, 2)
-                                    .background(
-                                        Capsule()
-                                            .fill(Color.primary.opacity(0.05))
-                                    )
+                        VStack(alignment: .leading, spacing: 6) {
+                            HStack(spacing: 8) {
+                                HStack(spacing: 6) {
+                                    Text(L10n.t(
+                                        zhHans: "菜单栏显示内容",
+                                        zhHant: "選單列顯示內容",
+                                        en: "Menu Bar Display",
+                                        ru: "Строка меню",
+                                        lang
+                                    ))
+                                    .font(.callout)
                                     .lineLimit(1)
+
+                                    menuBarPreviewCapsule
+                                }
+
+                                Spacer(minLength: 8)
+
+                                HStack(spacing: 6) {
+                                    Text(L10n.t(
+                                        zhHans: "图标位置",
+                                        zhHant: "圖示位置",
+                                        en: "Icon",
+                                        ru: "Значок",
+                                        lang
+                                    ))
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+
+                                    menuBarIconPositionPicker
+                                }
                             }
 
-                            Spacer(minLength: 8)
+                            HStack(spacing: 8) {
+                                MenuBarOrderableChipRow(
+                                    order: $appModel.config.menuBarDisplayOrder,
+                                    isEnabled: { item in
+                                        appModel.config.isMenuBarItemEnabled(item)
+                                    },
+                                    onToggle: { item in
+                                        appModel.config.toggleMenuBarItem(item)
+                                        appModel.savePreferencesOnly()
+                                    },
+                                    onOrderCommitted: {
+                                        appModel.savePreferencesOnly()
+                                    },
+                                    lang: lang
+                                )
 
-                            HStack(spacing: 6) {
-                                menuBarCheckboxChip(
-                                    title: L10n.t(
-                                        zhHans: "运行状态",
-                                        zhHant: "執行狀態",
-                                        en: "Running",
-                                        ru: "Статус",
-                                        lang
-                                    ),
-                                    isOn: appModel.config.showMenuBarRunningStatus
-                                ) {
-                                    appModel.config.showMenuBarRunningStatus.toggle()
-                                    appModel.config.syncMenuBarMetricsMasterFlag()
-                                    appModel.savePreferencesOnly()
-                                }
+                                Spacer(minLength: 8)
 
-                                menuBarCheckboxChip(
-                                    title: L10n.t(
-                                        zhHans: "上下文",
-                                        zhHant: "上下文",
-                                        en: "Context",
-                                        ru: "Контекст",
-                                        lang
-                                    ),
-                                    isOn: appModel.config.showMenuBarContextUsage
-                                ) {
-                                    appModel.config.showMenuBarContextUsage.toggle()
-                                    appModel.config.syncMenuBarMetricsMasterFlag()
-                                    appModel.savePreferencesOnly()
-                                }
-
-                                menuBarCheckboxChip(
-                                    title: L10n.t(
-                                        zhHans: "剩余配额",
-                                        zhHant: "剩餘配額",
-                                        en: "Quota",
-                                        ru: "Квота",
-                                        lang
-                                    ),
-                                    isOn: appModel.config.showMenuBarQuotaPercent
-                                ) {
-                                    appModel.config.showMenuBarQuotaPercent.toggle()
-                                    appModel.config.syncMenuBarMetricsMasterFlag()
-                                    appModel.savePreferencesOnly()
-                                }
+                                Text(L10n.t(
+                                    zhHans: "点击开关 · 左右拖拽排序",
+                                    zhHant: "點擊開關 · 左右拖曳排序",
+                                    en: "Click to toggle · Drag to reorder",
+                                    ru: "Клик — вкл/выкл · Тяните",
+                                    lang
+                                ))
+                                .font(.caption2)
+                                .foregroundStyle(.tertiary)
+                                .lineLimit(1)
                             }
                         }
                         .padding(.leading, 18)
@@ -380,31 +374,31 @@ struct AdvancedSettingsView: View {
 
     private var menuBarPreviewText: String {
         var parts: [String] = []
-        if appModel.config.showMenuBarContextUsage {
-            parts.append("148K")
-        }
-        if appModel.config.showMenuBarQuotaPercent {
-            if monitorStore.liveHub != nil {
-                if let resolved = monitorStore.resolvedMenuBarQuota(config: appModel.config) {
-                    switch resolved.windowKind {
-                    case .fiveHour:
-                        parts.append("5h \(resolved.remainingPercent)%")
-                    case .weekly:
-                        parts.append("7d \(resolved.remainingPercent)%")
-                    case .unknown:
-                        parts.append("\(resolved.remainingPercent)%")
+        for item in appModel.config.enabledMenuBarDisplayItems {
+            switch item {
+            case .running:
+                parts.append("②")
+            case .context:
+                parts.append("148K")
+            case .quota:
+                if monitorStore.liveHub != nil {
+                    if let resolved = monitorStore.resolvedMenuBarQuota(config: appModel.config) {
+                        switch resolved.windowKind {
+                        case .fiveHour:
+                            parts.append("5h \(resolved.remainingPercent)%")
+                        case .weekly:
+                            parts.append("7d \(resolved.remainingPercent)%")
+                        case .unknown:
+                            parts.append("\(resolved.remainingPercent)%")
+                        }
                     }
+                } else if !hasExcludedAllCachedPools {
+                    parts.append("5h 39%")
                 }
-            } else if !hasExcludedAllCachedPools {
-                parts.append("5h 39%")
             }
         }
-        let metrics = parts.joined(separator: " · ")
-        if appModel.config.showMenuBarRunningStatus {
-            return metrics.isEmpty ? "②" : "② \(metrics)"
-        }
-        if !metrics.isEmpty {
-            return metrics
+        if !parts.isEmpty {
+            return parts.joined(separator: "  ")
         }
         return L10n.t(
             zhHans: "仅显示图标",
@@ -413,6 +407,103 @@ struct AdvancedSettingsView: View {
             ru: "Только значок",
             lang
         )
+    }
+
+    private var menuBarPreviewCapsule: some View {
+        let iconPos = appModel.config.menuBarIconPosition
+        return HStack(spacing: 4) {
+            if iconPos == .leading {
+                menuBarPreviewIconView
+            }
+
+            Text(menuBarPreviewText)
+                .font(.system(.caption2, design: .monospaced))
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+
+            if iconPos == .trailing {
+                menuBarPreviewIconView
+            }
+        }
+        .padding(.horizontal, 7)
+        .padding(.vertical, 2.5)
+        .background(
+            Capsule()
+                .fill(Color.primary.opacity(0.05))
+        )
+    }
+
+    @ViewBuilder
+    private var menuBarPreviewIconView: some View {
+        if let iconImage = Self.cachedPreviewMenuBarIcon {
+            Image(nsImage: iconImage)
+                .renderingMode(.template)
+                .resizable()
+                .interpolation(.high)
+                .frame(width: 11, height: 11)
+                .foregroundStyle(.secondary)
+        } else {
+            Image(systemName: "network.badge.shield.half.filled")
+                .font(.system(size: 10, weight: .medium))
+                .foregroundStyle(.secondary)
+        }
+    }
+
+    private static let cachedPreviewMenuBarIcon: NSImage? = {
+        guard let img = Bundle.main.image(forResource: NSImage.Name("menubar-icon")) else {
+            return nil
+        }
+        let copy = img.copy() as? NSImage ?? img
+        copy.isTemplate = true
+        return copy
+    }()
+
+    private var menuBarIconPositionPicker: some View {
+        HStack(spacing: 2) {
+            ForEach(MenuBarIconPosition.allCases) { position in
+                let isSelected = appModel.config.menuBarIconPosition == position
+                Button {
+                    guard appModel.config.menuBarIconPosition != position else { return }
+                    withAnimation(.easeInOut(duration: 0.16)) {
+                        appModel.config.menuBarIconPosition = position
+                    }
+                } label: {
+                    Text(position.displayName(in: lang))
+                        .font(.caption2.weight(isSelected ? .semibold : .medium))
+                        .foregroundStyle(isSelected ? Color.accentColor : .secondary)
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 2.5)
+                        .background(
+                            RoundedRectangle(cornerRadius: 4.5, style: .continuous)
+                                .fill(isSelected ? Color.accentColor.opacity(0.12) : Color.clear)
+                        )
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 4.5, style: .continuous)
+                                .strokeBorder(isSelected ? Color.accentColor.opacity(0.32) : Color.clear, lineWidth: 0.8)
+                        )
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(2)
+        .background(
+            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                .fill(Color.primary.opacity(0.04))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                .strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.8)
+        )
+        .help(L10n.t(
+            zhHans: "切换 Pilot 图标位于菜单栏显示内容的最左侧或最右侧",
+            zhHant: "切換 Pilot 圖示位於選單列顯示內容的最左側或最右側",
+            en: "Place the Pilot icon at the far left or far right of the menu bar items",
+            ru: "Расположить значок Pilot слева или справа от элементов меню",
+            lang
+        ))
     }
 
     private var hasExcludedAllCachedPools: Bool {
@@ -1510,5 +1601,501 @@ struct PersistentSigningTipPopover: View {
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
         }
+    }
+}
+
+private struct MenuBarChipWidthPreferenceKey: PreferenceKey {
+    static var defaultValue: [MenuBarDisplayItem: CGFloat] = [:]
+
+    static func reduce(value: inout [MenuBarDisplayItem: CGFloat], nextValue: () -> [MenuBarDisplayItem: CGFloat]) {
+        value.merge(nextValue(), uniquingKeysWith: { _, new in new })
+    }
+}
+
+private struct MenuBarDragGrip: View {
+    let opacity: Double
+
+    var body: some View {
+        VStack(spacing: 2) {
+            ForEach(0..<3, id: \.self) { _ in
+                HStack(spacing: 1.8) {
+                    Circle().frame(width: 2, height: 2)
+                    Circle().frame(width: 2, height: 2)
+                }
+            }
+        }
+        .foregroundStyle(Color.secondary.opacity(opacity))
+        .accessibilityHidden(true)
+    }
+}
+
+enum MenuBarOrderDragMath {
+    static let defaultChipSpacing: CGFloat = 6
+    static let defaultSwapHysteresis: CGFloat = 4
+    static let defaultFallbackWidth: CGFloat = 76
+    static let defaultEdgeOvershoot: CGFloat = 6
+
+    static func width(
+        for item: MenuBarDisplayItem,
+        widths: [MenuBarDisplayItem: CGFloat],
+        fallbackWidth: CGFloat = defaultFallbackWidth
+    ) -> CGFloat {
+        widths[item] ?? fallbackWidth
+    }
+
+    static func totalWidth(
+        order: [MenuBarDisplayItem],
+        widths: [MenuBarDisplayItem: CGFloat],
+        spacing: CGFloat = defaultChipSpacing
+    ) -> CGFloat {
+        let sumWidths = order.reduce(CGFloat(0)) { $0 + width(for: $1, widths: widths) }
+        let sumSpacing = CGFloat(max(0, order.count - 1)) * spacing
+        return sumWidths + sumSpacing
+    }
+
+    static func slotMinX(
+        for target: MenuBarDisplayItem,
+        in currentOrder: [MenuBarDisplayItem],
+        widths: [MenuBarDisplayItem: CGFloat],
+        spacing: CGFloat = defaultChipSpacing
+    ) -> CGFloat {
+        var x: CGFloat = 0
+        for item in currentOrder {
+            if item == target {
+                return x
+            }
+            x += width(for: item, widths: widths) + spacing
+        }
+        return x
+    }
+
+    static func slotMidX(
+        for target: MenuBarDisplayItem,
+        in currentOrder: [MenuBarDisplayItem],
+        widths: [MenuBarDisplayItem: CGFloat],
+        spacing: CGFloat = defaultChipSpacing
+    ) -> CGFloat {
+        let minX = slotMinX(for: target, in: currentOrder, widths: widths, spacing: spacing)
+        return minX + width(for: target, widths: widths) / 2
+    }
+
+    static func clampedMidX(
+        rawMidX: CGFloat,
+        draggingItem: MenuBarDisplayItem,
+        in currentOrder: [MenuBarDisplayItem],
+        widths: [MenuBarDisplayItem: CGFloat],
+        spacing: CGFloat = defaultChipSpacing,
+        edgeOvershoot: CGFloat = defaultEdgeOvershoot
+    ) -> CGFloat {
+        let totalW = totalWidth(order: currentOrder, widths: widths, spacing: spacing)
+        let halfW = width(for: draggingItem, widths: widths) / 2
+        let minMid = halfW - edgeOvershoot
+        let maxMid = max(minMid, totalW - halfW + edgeOvershoot)
+        return min(max(rawMidX, minMid), maxMid)
+    }
+
+    static func resolveDragStep(
+        order: [MenuBarDisplayItem],
+        draggingItem: MenuBarDisplayItem,
+        rawMidX: CGFloat,
+        widths: [MenuBarDisplayItem: CGFloat],
+        spacing: CGFloat = defaultChipSpacing,
+        hysteresis: CGFloat = defaultSwapHysteresis,
+        edgeOvershoot: CGFloat = defaultEdgeOvershoot
+    ) -> (order: [MenuBarDisplayItem], clampedMidX: CGFloat, didSwap: Bool) {
+        var current = MenuBarDisplayItem.normalizeOrder(order)
+        let clamped = clampedMidX(
+            rawMidX: rawMidX,
+            draggingItem: draggingItem,
+            in: current,
+            widths: widths,
+            spacing: spacing,
+            edgeOvershoot: edgeOvershoot
+        )
+
+        var didSwap = false
+        for _ in 0..<current.count {
+            guard let idx = current.firstIndex(of: draggingItem) else { break }
+            let wD = width(for: draggingItem, widths: widths)
+
+            if idx < current.count - 1 {
+                let neighbor = current[idx + 1]
+                let wN = width(for: neighbor, widths: widths)
+                let leftEdge = slotMinX(for: draggingItem, in: current, widths: widths, spacing: spacing)
+                let threshold = leftEdge + (wD + wN + spacing) / 2 + hysteresis
+                if clamped > threshold {
+                    current.swapAt(idx, idx + 1)
+                    didSwap = true
+                    continue
+                }
+            }
+
+            if idx > 0 {
+                let neighbor = current[idx - 1]
+                let wN = width(for: neighbor, widths: widths)
+                let leftEdge = slotMinX(for: neighbor, in: current, widths: widths, spacing: spacing)
+                let threshold = leftEdge + (wN + wD + spacing) / 2 - hysteresis
+                if clamped < threshold {
+                    current.swapAt(idx, idx - 1)
+                    didSwap = true
+                    continue
+                }
+            }
+
+            break
+        }
+
+        return (current, clamped, didSwap)
+    }
+}
+
+private struct MenuBarOrderableChipRow: View {
+    @Environment(\.isEnabled) private var isControlEnabled
+    @Binding var order: [MenuBarDisplayItem]
+    let isEnabled: (MenuBarDisplayItem) -> Bool
+    let onToggle: (MenuBarDisplayItem) -> Void
+    let onOrderCommitted: () -> Void
+    let lang: AppLanguage
+
+    private let chipSpacing: CGFloat = 6
+
+    @State private var itemWidths: [MenuBarDisplayItem: CGFloat] = [:]
+    @State private var draggingItem: MenuBarDisplayItem?
+    @State private var dragStartMidX: CGFloat = 0
+    @State private var dragDesiredMidX: CGFloat = 0
+    @State private var hoveredItem: MenuBarDisplayItem?
+
+    private var tooltipText: String {
+        L10n.t(
+            zhHans: "点击切换显示状态，左右拖拽可调整在菜单栏中的排列顺序",
+            zhHant: "點擊切換顯示狀態，左右拖曳可調整在選單列中的排列順序",
+            en: "Click to toggle visibility, or drag left/right to reorder in the menu bar",
+            ru: "Нажмите для вкл/выкл или перетащите влево/вправо для изменения порядка",
+            lang
+        )
+    }
+
+    var body: some View {
+        let normalizedOrder = MenuBarDisplayItem.normalizeOrder(order)
+        HStack(spacing: chipSpacing) {
+            ForEach(normalizedOrder) { item in
+                chipView(for: item, in: normalizedOrder)
+            }
+        }
+        .overlay(
+            MenuBarOrderableTrackOverlay(
+                isInteractive: isControlEnabled,
+                tooltip: tooltipText,
+                hitTestItem: { x in
+                    item(at: x, in: MenuBarDisplayItem.normalizeOrder(order))
+                },
+                onHoverItemChanged: { hovered in
+                    hoveredItem = hovered
+                },
+                onDragStarted: { item in
+                    let current = MenuBarDisplayItem.normalizeOrder(order)
+                    let startMid = slotMidX(for: item, in: current)
+                    draggingItem = item
+                    dragStartMidX = startMid
+                    dragDesiredMidX = startMid
+                },
+                onDragDeltaX: { item, deltaX in
+                    handleDragDelta(item: item, deltaX: deltaX)
+                },
+                onDragEnded: { item, didDrag in
+                    handleDragEnded(item: item, didDrag: didDrag)
+                }
+            )
+        )
+        .onPreferenceChange(MenuBarChipWidthPreferenceKey.self) { widths in
+            itemWidths = widths
+        }
+        .onDisappear {
+            draggingItem = nil
+            hoveredItem = nil
+        }
+    }
+
+    private func chipView(for item: MenuBarDisplayItem, in currentOrder: [MenuBarDisplayItem]) -> some View {
+        let isOn = isEnabled(item)
+        let isDragging = draggingItem == item
+        let isHovered = hoveredItem == item
+        let currentSlotMid = slotMidX(for: item, in: currentOrder)
+        let visualOffsetX: CGFloat = isDragging ? (dragDesiredMidX - currentSlotMid) : 0
+
+        return HStack(spacing: 4) {
+            MenuBarDragGrip(opacity: isDragging ? 0.85 : (isHovered ? 0.60 : 0.32))
+
+            Image(systemName: isOn ? "checkmark.square.fill" : "square")
+                .font(.system(size: 12))
+                .foregroundStyle(isOn ? Color.accentColor : Color.secondary.opacity(0.45))
+
+            Text(item.displayName(in: lang))
+                .font(.caption.weight(.medium))
+                .foregroundStyle(isOn ? .primary : .secondary)
+                .lineLimit(1)
+                .fixedSize(horizontal: true, vertical: false)
+        }
+        .padding(.horizontal, 7)
+        .padding(.vertical, 3.5)
+        .background(
+            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                .fill(isOn ? Color.accentColor.opacity(isDragging ? 0.14 : 0.08) : Color.primary.opacity(isDragging ? 0.07 : 0.03))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                .strokeBorder(
+                    isDragging
+                        ? Color.accentColor.opacity(0.60)
+                        : (isOn ? Color.accentColor.opacity(0.38) : Color.primary.opacity(0.08)),
+                    lineWidth: 1
+                )
+        )
+        .contentShape(Rectangle())
+        .background(
+            GeometryReader { proxy in
+                Color.clear.preference(
+                    key: MenuBarChipWidthPreferenceKey.self,
+                    value: [item: proxy.size.width]
+                )
+            }
+        )
+        .scaleEffect(isDragging ? 1.04 : 1.0)
+        .shadow(color: Color.black.opacity(isDragging ? 0.14 : 0), radius: 5, y: 2)
+        .offset(x: visualOffsetX)
+        .zIndex(isDragging ? 10 : 0)
+    }
+
+    private func handleDragDelta(item: MenuBarDisplayItem, deltaX: CGFloat) {
+        if draggingItem != item {
+            let current = MenuBarDisplayItem.normalizeOrder(order)
+            let startMid = slotMidX(for: item, in: current)
+            draggingItem = item
+            dragStartMidX = startMid
+            dragDesiredMidX = startMid
+        }
+
+        let current = MenuBarDisplayItem.normalizeOrder(order)
+        let result = MenuBarOrderDragMath.resolveDragStep(
+            order: current,
+            draggingItem: item,
+            rawMidX: dragStartMidX + deltaX,
+            widths: itemWidths,
+            spacing: chipSpacing
+        )
+
+        if result.didSwap {
+            withAnimation(.spring(response: 0.24, dampingFraction: 0.82)) {
+                order = result.order
+                dragDesiredMidX = result.clampedMidX
+            }
+        } else {
+            dragDesiredMidX = result.clampedMidX
+        }
+    }
+
+    private func handleDragEnded(item: MenuBarDisplayItem, didDrag: Bool) {
+        if !didDrag {
+            onToggle(item)
+        } else {
+            withAnimation(.spring(response: 0.22, dampingFraction: 0.85)) {
+                draggingItem = nil
+            }
+            onOrderCommitted()
+        }
+    }
+
+    private func item(at x: CGFloat, in currentOrder: [MenuBarDisplayItem]) -> MenuBarDisplayItem? {
+        var cursorX: CGFloat = 0
+        for item in currentOrder {
+            let w = width(for: item)
+            if x >= cursorX && x <= cursorX + w {
+                return item
+            }
+            cursorX += w + chipSpacing
+        }
+        return nil
+    }
+
+    private func width(for item: MenuBarDisplayItem) -> CGFloat {
+        MenuBarOrderDragMath.width(for: item, widths: itemWidths)
+    }
+
+    private func slotMidX(for target: MenuBarDisplayItem, in currentOrder: [MenuBarDisplayItem]) -> CGFloat {
+        MenuBarOrderDragMath.slotMidX(for: target, in: currentOrder, widths: itemWidths, spacing: chipSpacing)
+    }
+}
+
+private struct MenuBarOrderableTrackOverlay: NSViewRepresentable {
+    let isInteractive: Bool
+    let tooltip: String
+    let hitTestItem: (CGFloat) -> MenuBarDisplayItem?
+    let onHoverItemChanged: (MenuBarDisplayItem?) -> Void
+    let onDragStarted: (MenuBarDisplayItem) -> Void
+    let onDragDeltaX: (MenuBarDisplayItem, CGFloat) -> Void
+    let onDragEnded: (MenuBarDisplayItem, Bool) -> Void
+
+    func makeNSView(context: Context) -> MenuBarTrackInteractionNSView {
+        let view = MenuBarTrackInteractionNSView()
+        updateCallbacks(on: view)
+        return view
+    }
+
+    func updateNSView(_ nsView: MenuBarTrackInteractionNSView, context: Context) {
+        updateCallbacks(on: nsView)
+    }
+
+    private func updateCallbacks(on view: MenuBarTrackInteractionNSView) {
+        view.isInteractive = isInteractive
+        if view.toolTip != tooltip {
+            view.toolTip = tooltip
+        }
+        view.hitTestItem = hitTestItem
+        view.onHoverItemChanged = onHoverItemChanged
+        view.onDragStarted = onDragStarted
+        view.onDragDeltaX = onDragDeltaX
+        view.onDragEnded = onDragEnded
+        if !isInteractive {
+            view.cancelInteractionIfNeeded()
+        }
+    }
+}
+
+private final class MenuBarTrackInteractionNSView: NSView {
+    var isInteractive = true
+    var hitTestItem: ((CGFloat) -> MenuBarDisplayItem?)?
+    var onHoverItemChanged: ((MenuBarDisplayItem?) -> Void)?
+    var onDragStarted: ((MenuBarDisplayItem) -> Void)?
+    var onDragDeltaX: ((MenuBarDisplayItem, CGFloat) -> Void)?
+    var onDragEnded: ((MenuBarDisplayItem, Bool) -> Void)?
+
+    private var trackingAreaRef: NSTrackingArea?
+    private var activeItem: MenuBarDisplayItem?
+    private var downPoint: NSPoint = .zero
+    private var didDragBeyondThreshold = false
+    private var hoveredItem: MenuBarDisplayItem?
+
+    override var isFlipped: Bool { true }
+    override var mouseDownCanMoveWindow: Bool { false }
+    override var acceptsFirstResponder: Bool { false }
+
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool {
+        true
+    }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let existing = trackingAreaRef {
+            removeTrackingArea(existing)
+        }
+        let area = NSTrackingArea(
+            rect: bounds,
+            options: [.mouseEnteredAndExited, .mouseMoved, .activeInKeyWindow, .inVisibleRect],
+            owner: self,
+            userInfo: nil
+        )
+        addTrackingArea(area)
+        trackingAreaRef = area
+    }
+
+    func cancelInteractionIfNeeded() {
+        if let item = activeItem {
+            activeItem = nil
+            let wasDragging = didDragBeyondThreshold
+            didDragBeyondThreshold = false
+            if wasDragging {
+                onDragEnded?(item, true)
+            }
+        }
+        if hoveredItem != nil {
+            hoveredItem = nil
+            onHoverItemChanged?(nil)
+        }
+        NSCursor.arrow.set()
+    }
+
+    private func updateHover(at localPoint: NSPoint) {
+        guard isInteractive, bounds.contains(localPoint) else {
+            if hoveredItem != nil {
+                hoveredItem = nil
+                onHoverItemChanged?(nil)
+            }
+            if activeItem == nil {
+                NSCursor.arrow.set()
+            }
+            return
+        }
+        let hit = hitTestItem?(localPoint.x)
+        if hit != hoveredItem {
+            hoveredItem = hit
+            onHoverItemChanged?(hit)
+        }
+        if activeItem == nil {
+            if hit != nil {
+                NSCursor.openHand.set()
+            } else {
+                NSCursor.arrow.set()
+            }
+        }
+    }
+
+    override func mouseEntered(with event: NSEvent) {
+        let point = convert(event.locationInWindow, from: nil)
+        updateHover(at: point)
+    }
+
+    override func mouseMoved(with event: NSEvent) {
+        let point = convert(event.locationInWindow, from: nil)
+        updateHover(at: point)
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        if hoveredItem != nil {
+            hoveredItem = nil
+            onHoverItemChanged?(nil)
+        }
+        if activeItem == nil {
+            NSCursor.arrow.set()
+        }
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        guard isInteractive else { return }
+        let point = convert(event.locationInWindow, from: nil)
+        guard bounds.contains(point), let hit = hitTestItem?(point.x) else {
+            activeItem = nil
+            didDragBeyondThreshold = false
+            return
+        }
+        activeItem = hit
+        downPoint = point
+        didDragBeyondThreshold = false
+    }
+
+    override func mouseDragged(with event: NSEvent) {
+        guard isInteractive, let item = activeItem else { return }
+        let point = convert(event.locationInWindow, from: nil)
+        let dx = point.x - downPoint.x
+        let dy = point.y - downPoint.y
+
+        if !didDragBeyondThreshold {
+            guard hypot(dx, dy) >= 4 else { return }
+            didDragBeyondThreshold = true
+            NSCursor.closedHand.set()
+            onDragStarted?(item)
+        }
+        onDragDeltaX?(item, dx)
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        guard let item = activeItem else { return }
+        let wasDragging = didDragBeyondThreshold
+        activeItem = nil
+        didDragBeyondThreshold = false
+        if isInteractive {
+            onDragEnded?(item, wasDragging)
+        }
+        let point = convert(event.locationInWindow, from: nil)
+        updateHover(at: point)
     }
 }
