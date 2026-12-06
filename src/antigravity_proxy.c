@@ -25,6 +25,7 @@
 #define FAKE_NET_END   0xC613FFFEu
 #define MAX_MAPS 4096
 #define MAX_HOST 255
+#define MAX_AUTH_FIELD 255
 #define MAX_BYPASS_RULES 64
 #define DEFAULT_NO_PROXY_LIST "localhost,127.0.0.1,::1,127.0.0.0/8,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,*.local,<local>"
 
@@ -46,6 +47,11 @@ static int log_enabled;
 static int timeout_ms = 15000;
 static char proxy_host[MAX_HOST + 1] = "127.0.0.1";
 static int proxy_port = 7890;
+static int proxy_has_auth = 0;
+static char proxy_user[MAX_AUTH_FIELD + 1];
+static size_t proxy_user_len = 0;
+static char proxy_pass[MAX_AUTH_FIELD + 1];
+static size_t proxy_pass_len = 0;
 static uint32_t next_fake_host_order = FAKE_NET_START;
 static struct host_map maps[MAX_MAPS];
 static size_t map_count;
@@ -402,6 +408,41 @@ static int direct_connect(int fd, const struct sockaddr *addr, socklen_t len) {
   return (int)syscall(SYS_connect, fd, addr, len);
 }
 
+static int hex_val(char c) {
+  if (c >= '0' && c <= '9') {
+    return c - '0';
+  }
+  if (c >= 'a' && c <= 'f') {
+    return 10 + (c - 'a');
+  }
+  if (c >= 'A' && c <= 'F') {
+    return 10 + (c - 'A');
+  }
+  return -1;
+}
+
+static int url_decode_component(const char *src, size_t src_len, char *dst, size_t dst_cap, size_t *out_len) {
+  size_t pos = 0;
+  for (size_t i = 0; i < src_len; i++) {
+    char ch = src[i];
+    if (ch == '%' && i + 2 < src_len) {
+      int hi = hex_val(src[i + 1]);
+      int lo = hex_val(src[i + 2]);
+      if (hi >= 0 && lo >= 0) {
+        ch = (char)((hi << 4) | lo);
+        i += 2;
+      }
+    }
+    if (pos + 1 >= dst_cap) {
+      return -1;
+    }
+    dst[pos++] = ch;
+  }
+  dst[pos] = '\0';
+  *out_len = pos;
+  return 0;
+}
+
 static void parse_proxy_url(const char *value) {
   const char *p = value;
   const char *scheme = strstr(p, "://");
@@ -409,13 +450,42 @@ static void parse_proxy_url(const char *value) {
     p = scheme + 3;
   }
 
-  const char *at = strrchr(p, '@');
+  size_t authority_len = strcspn(p, "/?#");
+  const char *authority_end = p + authority_len;
+  const char *at = NULL;
+  for (const char *c = p; c < authority_end; c++) {
+    if (*c == '@') {
+      at = c;
+    }
+  }
+
+  int has_auth = 0;
+  char decoded_user[MAX_AUTH_FIELD + 1];
+  size_t decoded_user_len = 0;
+  char decoded_pass[MAX_AUTH_FIELD + 1];
+  size_t decoded_pass_len = 0;
+  decoded_user[0] = '\0';
+  decoded_pass[0] = '\0';
+
   if (at) {
+    const char *colon = memchr(p, ':', (size_t)(at - p));
+    const char *raw_user = p;
+    size_t raw_user_len = colon ? (size_t)(colon - p) : (size_t)(at - p);
+    const char *raw_pass = colon ? (colon + 1) : "";
+    size_t raw_pass_len = colon ? (size_t)(at - (colon + 1)) : 0;
+
+    if (url_decode_component(raw_user, raw_user_len, decoded_user, sizeof(decoded_user), &decoded_user_len) != 0 ||
+        url_decode_component(raw_pass, raw_pass_len, decoded_pass, sizeof(decoded_pass), &decoded_pass_len) != 0) {
+      return;
+    }
+    if (decoded_user_len > 0 || decoded_pass_len > 0) {
+      has_auth = 1;
+    }
     p = at + 1;
   }
 
   char host_port[512];
-  size_t len = strcspn(p, "/");
+  size_t len = strcspn(p, "/?#");
   if (len >= sizeof(host_port)) {
     len = sizeof(host_port) - 1;
   }
@@ -453,6 +523,19 @@ static void parse_proxy_url(const char *value) {
     snprintf(proxy_host, sizeof(proxy_host), "%s", host_part);
   }
   proxy_port = (int)port;
+
+  proxy_has_auth = has_auth;
+  if (has_auth) {
+    memcpy(proxy_user, decoded_user, decoded_user_len + 1);
+    proxy_user_len = decoded_user_len;
+    memcpy(proxy_pass, decoded_pass, decoded_pass_len + 1);
+    proxy_pass_len = decoded_pass_len;
+  } else {
+    memset(proxy_user, 0, sizeof(proxy_user));
+    proxy_user_len = 0;
+    memset(proxy_pass, 0, sizeof(proxy_pass));
+    proxy_pass_len = 0;
+  }
 }
 
 static void load_config_impl(void) {
@@ -495,7 +578,7 @@ static void load_config_impl(void) {
     }
   }
 
-  log_msg("loaded proxy %s:%d (cidr=%zu domains=%zu v6=%zu)", proxy_host, proxy_port, cidr_rule_count, bypass_domain_count, bypass_ip_v6_count);
+  log_msg("loaded proxy %s:%d auth=%s (cidr=%zu domains=%zu v6=%zu)", proxy_host, proxy_port, proxy_has_auth ? "true" : "false", cidr_rule_count, bypass_domain_count, bypass_ip_v6_count);
 }
 
 static void load_config(void) {
@@ -790,6 +873,70 @@ static int socks5_read_reply_tail(int fd, uint8_t atyp) {
   return recv_all(fd, skip, len) == (ssize_t)len ? 0 : -1;
 }
 
+static int socks5_handshake(int fd) {
+  if (!proxy_has_auth) {
+    uint8_t hello[] = {0x05, 0x01, 0x00};
+    uint8_t hello_reply[2];
+    if (send_all(fd, hello, sizeof(hello)) != (ssize_t)sizeof(hello) ||
+        recv_all(fd, hello_reply, sizeof(hello_reply)) != (ssize_t)sizeof(hello_reply)) {
+      return -1;
+    }
+    if (hello_reply[0] != 0x05 || hello_reply[1] != 0x00) {
+      errno = ECONNREFUSED;
+      return -1;
+    }
+    return 0;
+  }
+
+  uint8_t hello[] = {0x05, 0x02, 0x00, 0x02};
+  uint8_t hello_reply[2];
+  if (send_all(fd, hello, sizeof(hello)) != (ssize_t)sizeof(hello) ||
+      recv_all(fd, hello_reply, sizeof(hello_reply)) != (ssize_t)sizeof(hello_reply)) {
+    return -1;
+  }
+  if (hello_reply[0] != 0x05) {
+    errno = ECONNREFUSED;
+    return -1;
+  }
+  if (hello_reply[1] == 0x00) {
+    return 0;
+  }
+  if (hello_reply[1] != 0x02) {
+    errno = ECONNREFUSED;
+    return -1;
+  }
+
+  if (proxy_user_len > MAX_AUTH_FIELD || proxy_pass_len > MAX_AUTH_FIELD) {
+    errno = EINVAL;
+    return -1;
+  }
+
+  uint8_t auth_req[1 + 1 + MAX_AUTH_FIELD + 1 + MAX_AUTH_FIELD];
+  size_t pos = 0;
+  auth_req[pos++] = 0x01;
+  auth_req[pos++] = (uint8_t)proxy_user_len;
+  if (proxy_user_len > 0) {
+    memcpy(auth_req + pos, proxy_user, proxy_user_len);
+    pos += proxy_user_len;
+  }
+  auth_req[pos++] = (uint8_t)proxy_pass_len;
+  if (proxy_pass_len > 0) {
+    memcpy(auth_req + pos, proxy_pass, proxy_pass_len);
+    pos += proxy_pass_len;
+  }
+
+  uint8_t auth_reply[2];
+  if (send_all(fd, auth_req, pos) != (ssize_t)pos ||
+      recv_all(fd, auth_reply, sizeof(auth_reply)) != (ssize_t)sizeof(auth_reply)) {
+    return -1;
+  }
+  if (auth_reply[0] != 0x01 || auth_reply[1] != 0x00) {
+    errno = EACCES;
+    return -1;
+  }
+  return 0;
+}
+
 static int socks5_connect_domain(int fd, const char *host, uint16_t port) {
   size_t host_len = strlen(host);
   if (host_len == 0 || host_len > 255) {
@@ -797,14 +944,7 @@ static int socks5_connect_domain(int fd, const char *host, uint16_t port) {
     return -1;
   }
 
-  uint8_t hello[] = {0x05, 0x01, 0x00};
-  uint8_t hello_reply[2];
-  if (send_all(fd, hello, sizeof(hello)) != (ssize_t)sizeof(hello) ||
-      recv_all(fd, hello_reply, sizeof(hello_reply)) != (ssize_t)sizeof(hello_reply)) {
-    return -1;
-  }
-  if (hello_reply[0] != 0x05 || hello_reply[1] != 0x00) {
-    errno = ECONNREFUSED;
+  if (socks5_handshake(fd) != 0) {
     return -1;
   }
 
@@ -858,14 +998,7 @@ static int socks5_connect_ip(int fd, const struct sockaddr *addr) {
     return -1;
   }
 
-  uint8_t hello[] = {0x05, 0x01, 0x00};
-  uint8_t hello_reply[2];
-  if (send_all(fd, hello, sizeof(hello)) != (ssize_t)sizeof(hello) ||
-      recv_all(fd, hello_reply, sizeof(hello_reply)) != (ssize_t)sizeof(hello_reply)) {
-    return -1;
-  }
-  if (hello_reply[0] != 0x05 || hello_reply[1] != 0x00) {
-    errno = ECONNREFUSED;
+  if (socks5_handshake(fd) != 0) {
     return -1;
   }
 
