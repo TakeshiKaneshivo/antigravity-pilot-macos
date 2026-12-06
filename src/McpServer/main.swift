@@ -302,6 +302,16 @@ final class PilotMCPService: MCPServiceHandling, @unchecked Sendable {
             "sessionAvgTTFTSec": ctx.sessionAvgTTFTSec as Any,
             "sessionTotalCostUSD": ctx.sessionTotalCostUSD,
             "anomalyStepCount": ctx.anomalyStepCount,
+            "compactionCount": ctx.compactionCount,
+            "modelTraces": ctx.modelTraces.map { trace in
+                [
+                    "modelId": trace.modelId,
+                    "modelDisplayName": trace.modelDisplayName,
+                    "stepCount": trace.stepCount,
+                    "peakContextTokens": trace.peakContextTokens,
+                    "estimatedCostUSD": trace.estimatedCostUSD
+                ] as [String: Any]
+            },
             "contextBreakdown": ctx.contextBreakdown.map { item in
                 [
                     "category": item.category.rawValue,
@@ -398,6 +408,8 @@ final class PilotMCPService: MCPServiceHandling, @unchecked Sendable {
         var modelsDict: [String: Any] = [:]
         var projectsDict: [String: Any] = [:]
         var sessionsDict: [String: Any] = [:]
+        var hourlyDict: [String: Any] = [:]
+        var toolsDict: [String: Any] = [:]
 
         for period in UsagePeriod.allCases {
             let key = periodJSONKey(period)
@@ -459,6 +471,28 @@ final class PilotMCPService: MCPServiceHandling, @unchecked Sendable {
                     "lastDateKey": s.lastDateKey
                 ] as [String: Any]
             }
+
+            hourlyDict[key] = (snapshot.hourlyBucketsByPeriod[period] ?? []).map { h in
+                [
+                    "hour": h.hour,
+                    "inputTokens": h.inputTokens,
+                    "cacheReadTokens": h.cacheReadTokens,
+                    "outputTokens": h.outputTokens,
+                    "totalTokens": h.totalTokens,
+                    "requestCount": h.requestCount,
+                    "estimatedCostUSD": h.estimatedCostUSD,
+                    "cacheSavingsUSD": h.cacheSavingsUSD
+                ] as [String: Any]
+            }
+
+            toolsDict[key] = (snapshot.toolSummariesByPeriod[period] ?? []).map { tool in
+                [
+                    "toolName": tool.toolName,
+                    "category": tool.category,
+                    "callCount": tool.callCount,
+                    "share": tool.share
+                ] as [String: Any]
+            }
         }
 
         let tierObj: [String: Any] = [
@@ -474,11 +508,14 @@ final class PilotMCPService: MCPServiceHandling, @unchecked Sendable {
             "modelSummariesByPeriod": modelsDict,
             "projectSummariesByPeriod": projectsDict,
             "sessionSummariesByPeriod": sessionsDict,
+            "hourlyBucketsByPeriod": hourlyDict,
+            "toolSummariesByPeriod": toolsDict,
             "subscriptionTier": tierObj,
             "proSubscriptionMonthlyUSD": storedTier?.monthlyReferenceUSD ?? PricingCatalog.proSubscriptionMonthlyUSD,
             "scannedFilesCount": snapshot.scannedFilesCount,
             "desktopArchiveCount": snapshot.desktopArchiveCount,
             "cliArchiveCount": snapshot.cliArchiveCount,
+            "geminiCLIArchiveCount": snapshot.geminiCLIArchiveCount,
             "scannedAtISO": makeISOFormatter().string(from: snapshot.scannedAt),
             "chartPalette": chartPalette.rawValue
         ]

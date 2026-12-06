@@ -7,7 +7,7 @@ import { getMonthNames, resolveLanguage, t, t4, type ResolvedLang } from './i18n
 
 type TabKey = 'monitor' | 'usage';
 type PeriodKey = 'today' | 'days7' | 'days30' | 'all';
-type BreakdownDim = 'model' | 'project' | 'session';
+type BreakdownDim = 'model' | 'project' | 'session' | 'tool';
 
 interface ProxyConfigDTO {
   configExists: boolean;
@@ -75,6 +75,14 @@ interface SessionStepItemDTO {
   anomalyExcerpt?: string | null;
 }
 
+interface ModelTraceDTO {
+  modelId: string;
+  modelDisplayName: string;
+  stepCount: number;
+  peakContextTokens: number;
+  estimatedCostUSD: number;
+}
+
 interface ActiveContextDTO {
   cascadeId: string;
   title: string;
@@ -97,6 +105,8 @@ interface ActiveContextDTO {
   sessionAvgTTFTSec?: number | null;
   sessionTotalCostUSD?: number;
   anomalyStepCount?: number;
+  compactionCount?: number;
+  modelTraces?: ModelTraceDTO[];
   contextBreakdown?: ContextBreakdownItemDTO[];
   recentSteps?: SessionStepItemDTO[];
 }
@@ -208,7 +218,7 @@ interface SessionUsageDTO {
   cascadeId: string;
   title: string;
   projectName?: string;
-  clientSource: 'desktop' | 'cli';
+  clientSource: 'desktop' | 'cli' | 'gemini_cli' | string;
   inputTokens: number;
   cacheReadTokens: number;
   outputTokens: number;
@@ -222,6 +232,24 @@ interface SessionUsageDTO {
   lastDateKey: string;
 }
 
+interface HourlyBucketDTO {
+  hour: number;
+  inputTokens: number;
+  cacheReadTokens: number;
+  outputTokens: number;
+  totalTokens: number;
+  requestCount: number;
+  estimatedCostUSD: number;
+  cacheSavingsUSD?: number;
+}
+
+interface ToolUsageSummaryDTO {
+  toolName: string;
+  category: string;
+  callCount: number;
+  share: number;
+}
+
 interface UsageHistoryDTO {
   recent14Days: DailyBucketDTO[];
   heatmapWeeks: Array<Array<HeatmapCellDTO | null>>;
@@ -229,6 +257,8 @@ interface UsageHistoryDTO {
   modelSummariesByPeriod: Record<PeriodKey, ModelUsageDTO[]>;
   projectSummariesByPeriod?: Record<PeriodKey, ProjectUsageDTO[]>;
   sessionSummariesByPeriod?: Record<PeriodKey, SessionUsageDTO[]>;
+  hourlyBucketsByPeriod?: Partial<Record<PeriodKey, HourlyBucketDTO[]>>;
+  toolSummariesByPeriod?: Partial<Record<PeriodKey, ToolUsageSummaryDTO[]>>;
   subscriptionTier?: {
     tierKind: 'free' | 'pro' | 'ultra' | 'unknown';
     tierName: string;
@@ -238,6 +268,7 @@ interface UsageHistoryDTO {
   scannedFilesCount: number;
   desktopArchiveCount?: number;
   cliArchiveCount?: number;
+  geminiCLIArchiveCount?: number;
   scannedAtISO: string;
   chartPalette?: string;
 }
@@ -790,6 +821,49 @@ function renderContextCard(live: LiveSnapshotDTO | null): string {
   const sessionCostSub = tr4(`共 ${stepCount} 步`, `共 ${stepCount} 步`, `${stepCount} steps`, `${stepCount} шаг.`);
   const thkRepSub = `${tr4('思/答', '思/答', 'Thk/Rep', 'Мыс/Отв')} ${compactTokensShort(ctx.thinkingOutputTokens)}/${compactTokensShort(ctx.responseOutputTokens)}`;
 
+  const compactionCount = ctx.compactionCount ?? 0;
+  const compactionTitle = tr4(
+    `本会话累计发生 ${compactionCount} 次上下文压缩`,
+    `本工作階段累計發生 ${compactionCount} 次上下文壓縮`,
+    `${compactionCount} context compaction(s) in this session`,
+    `Сжатий контекста в сессии: ${compactionCount}`
+  );
+  const compactionBadge = compactionCount > 0
+    ? `<span class="tag-badge compaction" title="${escapeHtml(compactionTitle)}">${tr4(
+        `压缩 ×${compactionCount}`,
+        `壓縮 ×${compactionCount}`,
+        `Compact ×${compactionCount}`,
+        `Сжатие ×${compactionCount}`
+      )}</span>`
+    : '';
+
+  const modelTraces = ctx.modelTraces ?? [];
+  const tracesHtml = modelTraces.length >= 2
+    ? `
+      <div class="model-traces-row">
+        <span class="model-traces-label">${tr('多模型轨迹', 'Models Used')}</span>
+        <div class="model-traces-chips">
+          ${modelTraces.map((m, idx) => {
+            const color = PALETTE[idx % PALETTE.length];
+            const tip = tr4(
+              `${m.modelDisplayName}：${m.stepCount} 步 · 峰值 ${compactTokens(m.peakContextTokens)} · ${formatUSD(m.estimatedCostUSD)}`,
+              `${m.modelDisplayName}：${m.stepCount} 步 · 峰值 ${compactTokens(m.peakContextTokens)} · ${formatUSD(m.estimatedCostUSD)}`,
+              `${m.modelDisplayName}: ${m.stepCount} steps · Peak ${compactTokens(m.peakContextTokens)} · ${formatUSD(m.estimatedCostUSD)}`,
+              `${m.modelDisplayName}: ${m.stepCount} шаг. · Пик ${compactTokens(m.peakContextTokens)} · ${formatUSD(m.estimatedCostUSD)}`
+            );
+            return `
+              <span class="model-trace-chip" title="${escapeHtml(tip)}">
+                <span class="dot" style="background:${color};flex-shrink:0;"></span>
+                <span class="model-trace-name">${escapeHtml(m.modelDisplayName)}</span>
+                <span class="model-trace-meta mono">${m.stepCount}× · ${compactTokensShort(m.peakContextTokens)} · ${formatUSD(m.estimatedCostUSD)}</span>
+              </span>
+            `;
+          }).join('')}
+        </div>
+      </div>
+    `
+    : '';
+
   const breakdown = ctx.contextBreakdown ?? [];
   const top3Summary = breakdown.slice(0, 3).map((b) => `${escapeHtml(b.label)} ${Math.round(b.fraction * 100)}%`).join(' · ');
   const breakdownHtml = breakdown.length > 0
@@ -829,6 +903,7 @@ function renderContextCard(live: LiveSnapshotDTO | null): string {
         <div class="card-title-group">
           ${collapseChevron('context', collapsed)}
           <h3 class="card-title">${tr('当前会话上下文', 'Active Session Context')}</h3>
+          ${compactionBadge}
         </div>
         ${collapsed
           ? `<span class="pill">${escapeHtml(ctx.modelDisplayName)} · ${pct}%</span>`
@@ -887,6 +962,7 @@ function renderContextCard(live: LiveSnapshotDTO | null): string {
           </div>
         </div>
 
+        ${tracesHtml}
         ${breakdownHtml}
       </div>
     </div>
@@ -1140,6 +1216,8 @@ function renderUsageTab(usage: UsageHistoryDTO | null): string {
   const models = usage.modelSummariesByPeriod[period] ?? [];
   const projects = usage.projectSummariesByPeriod?.[period] ?? [];
   const sessions = usage.sessionSummariesByPeriod?.[period] ?? [];
+  const hourlyBuckets = usage.hourlyBucketsByPeriod?.[period] ?? [];
+  const tools = usage.toolSummariesByPeriod?.[period] ?? [];
 
   const promptTotal = total.inputTokens + total.cacheReadTokens;
   const cacheRate = promptTotal > 0 ? Math.round((total.cacheReadTokens / promptTotal) * 100) : 0;
@@ -1200,9 +1278,14 @@ function renderUsageTab(usage: UsageHistoryDTO | null): string {
   const hoveredDay = recent.find((d) => d.dateKey === state.hoveredBarDate) ?? null;
 
   const cliCount = usage.cliArchiveCount ?? 0;
+  const geminiCount = usage.geminiCLIArchiveCount ?? 0;
   const deskCount = usage.desktopArchiveCount ?? usage.scannedFilesCount;
-  const archiveLabel = cliCount > 0
-    ? `App ${deskCount} · CLI ${cliCount}`
+  const archiveLabel = (cliCount > 0 || geminiCount > 0)
+    ? [
+        `App ${deskCount}`,
+        cliCount > 0 ? `CLI ${cliCount}` : '',
+        geminiCount > 0 ? `Gemini ${geminiCount}` : '',
+      ].filter(Boolean).join(' · ')
     : tr4(
         `已扫描 ${usage.scannedFilesCount} 个本地会话归档`,
         `已掃描 ${usage.scannedFilesCount} 個本機工作階段歸檔`,
@@ -1213,6 +1296,17 @@ function renderUsageTab(usage: UsageHistoryDTO | null): string {
   const heatmapCollapsed = state.collapsedCards.has('heatmap');
   const dailyCollapsed = state.collapsedCards.has('daily');
   const modelsCollapsed = state.collapsedCards.has('models');
+  const totalToolCalls = tools.reduce((acc, item) => acc + item.callCount, 0);
+  const breakdownRightMeta = state.breakdownDim === 'tool'
+    ? (tools.length > 0
+        ? tr4(
+            `${totalToolCalls} 次调用 · ${tools.length} 种工具`,
+            `${totalToolCalls} 次呼叫 · ${tools.length} 種工具`,
+            `${totalToolCalls} calls · ${tools.length} tools`,
+            `${totalToolCalls} вызов. · ${tools.length} инстр.`
+          )
+        : tr('按调用频次与工具分类统计', 'By call frequency & category'))
+    : tr('参考 API 定价估算，非实际扣费', 'Estimated via API pricing, not actual billing');
 
   return `
     <div class="stack">
@@ -1275,6 +1369,8 @@ function renderUsageTab(usage: UsageHistoryDTO | null): string {
           ` : ''}
         </div>
       ` : ''}
+
+      ${renderHourlyRhythmStrip(hourlyBuckets)}
 
       <div class="card ${heatmapCollapsed ? 'is-collapsed' : ''}">
         <div class="card-header collapsible-header" data-collapse-card="heatmap">
@@ -1353,13 +1449,16 @@ function renderUsageTab(usage: UsageHistoryDTO | null): string {
               <button type="button" data-action="breakdown-dim" data-dim="model" class="${state.breakdownDim === 'model' ? 'active' : ''}">${tr('按模型', 'By Model')}</button>
               <button type="button" data-action="breakdown-dim" data-dim="project" class="${state.breakdownDim === 'project' ? 'active' : ''}">${tr('按项目', 'By Project')}</button>
               <button type="button" data-action="breakdown-dim" data-dim="session" class="${state.breakdownDim === 'session' ? 'active' : ''}">${tr('按会话', 'By Session')}</button>
+              <button type="button" data-action="breakdown-dim" data-dim="tool" class="${state.breakdownDim === 'tool' ? 'active' : ''}">${tr('工具矩阵', 'Tools')}</button>
             </div>
-            <div class="segmented">
-              <button type="button" data-action="breakdown-sort" data-sort="cost" class="${state.breakdownSort === 'cost' ? 'active' : ''}">${tr4('费用', '費用', 'Cost', 'Цена')}</button>
-              <button type="button" data-action="breakdown-sort" data-sort="tokens" class="${state.breakdownSort === 'tokens' ? 'active' : ''}">${tr4('Token', 'Token', 'Tokens', 'Токены')}</button>
-            </div>
+            ${state.breakdownDim !== 'tool' ? `
+              <div class="segmented">
+                <button type="button" data-action="breakdown-sort" data-sort="cost" class="${state.breakdownSort === 'cost' ? 'active' : ''}">${tr4('费用', '費用', 'Cost', 'Цена')}</button>
+                <button type="button" data-action="breakdown-sort" data-sort="tokens" class="${state.breakdownSort === 'tokens' ? 'active' : ''}">${tr4('Token', 'Token', 'Tokens', 'Токены')}</button>
+              </div>
+            ` : ''}
           </div>
-          <span class="muted">${tr('参考 API 定价估算，非实际扣费', 'Estimated via API pricing, not actual billing')}</span>
+          <span class="muted">${breakdownRightMeta}</span>
         </div>
         <div class="card-body">
           ${state.breakdownDim === 'model'
@@ -1385,7 +1484,9 @@ function renderUsageTab(usage: UsageHistoryDTO | null): string {
                   over200kRequestCount: p.over200kRequestCount ?? 0,
                   over200kPremiumUSD: p.over200kPremiumUSD ?? 0,
                 })), tr('所选周期暂无项目用量记录。', 'No project usage recorded in this period.'))
-              : renderSessionBreakdown(sessions)}
+              : state.breakdownDim === 'session'
+                ? renderSessionBreakdown(sessions)
+                : renderToolBreakdown(tools)}
         </div>
       </div>
     </div>
@@ -1566,7 +1667,11 @@ function renderSessionBreakdown(sessions: SessionUsageDTO[]): string {
             <span class="session-row-tags">
               ${s.projectName ? `<span class="tag-badge breakdown-meta-badge">${escapeHtml(s.projectName)}</span>` : ''}
               ${(s.over200kRequestCount ?? 0) > 0 ? `<span class="tag-badge warn breakdown-meta-badge">200K</span>` : ''}
-              ${s.clientSource === 'cli' ? `<span class="tag-badge cli">CLI</span>` : ''}
+              ${s.clientSource === 'cli'
+                ? `<span class="tag-badge cli">CLI</span>`
+                : s.clientSource === 'gemini_cli'
+                  ? `<span class="tag-badge gemini">Gemini</span>`
+                  : ''}
             </span>
             <div class="linear-track">
               <div class="linear-fill" style="width:${pct.toFixed(1)}%;background:${color}"></div>
@@ -1576,6 +1681,165 @@ function renderSessionBreakdown(sessions: SessionUsageDTO[]): string {
           </div>
         `;
       }).join('')}
+    </div>
+  `;
+}
+
+function renderHourlyRhythmStrip(buckets: HourlyBucketDTO[]): string {
+  if (!Array.isArray(buckets) || buckets.length === 0) return '';
+  const byHour = new Map<number, HourlyBucketDTO>();
+  for (const b of buckets) {
+    if (typeof b.hour === 'number' && b.hour >= 0 && b.hour < 24) {
+      byHour.set(b.hour, b);
+    }
+  }
+  const normalized: HourlyBucketDTO[] = Array.from({ length: 24 }, (_, hour) => (
+    byHour.get(hour) ?? {
+      hour,
+      inputTokens: 0,
+      cacheReadTokens: 0,
+      outputTokens: 0,
+      totalTokens: 0,
+      requestCount: 0,
+      estimatedCostUSD: 0,
+    }
+  ));
+
+  const maxTokens = Math.max(0, ...normalized.map((b) => b.totalTokens));
+  const maxReqs = Math.max(0, ...normalized.map((b) => b.requestCount));
+  if (maxTokens <= 0 && maxReqs <= 0) return '';
+
+  const useTokens = maxTokens > 0;
+  const maxMetric = useTokens ? maxTokens : maxReqs;
+  let peak = normalized[0];
+  for (const b of normalized) {
+    const val = useTokens ? b.totalTokens : b.requestCount;
+    const peakVal = useTokens ? peak.totalTokens : peak.requestCount;
+    if (val > peakVal) peak = b;
+  }
+
+  const peakHourStr = `${String(peak.hour).padStart(2, '0')}:00`;
+  const peakMeta = tr4(
+    `峰值 ${peakHourStr} · ${compactTokensShort(peak.totalTokens)} (${peak.requestCount} 次)`,
+    `峰值 ${peakHourStr} · ${compactTokensShort(peak.totalTokens)} (${peak.requestCount} 次)`,
+    `Peak ${peakHourStr} · ${compactTokensShort(peak.totalTokens)} (${peak.requestCount} req)`,
+    `Пик ${peakHourStr} · ${compactTokensShort(peak.totalTokens)} (${peak.requestCount})`
+  );
+
+  const barsHtml = normalized.map((b) => {
+    const metric = useTokens ? b.totalTokens : b.requestCount;
+    const isPeak = b.hour === peak.hour && metric > 0;
+    const hPct = metric > 0 ? Math.max(12, Math.round((metric / maxMetric) * 100)) : 6;
+    const hh = String(b.hour).padStart(2, '0');
+    const tip = tr4(
+      `${hh}:00–${hh}:59 · ${compactTokens(b.totalTokens)} · ${b.requestCount} 次 · ${formatUSD(b.estimatedCostUSD)}`,
+      `${hh}:00–${hh}:59 · ${compactTokens(b.totalTokens)} · ${b.requestCount} 次 · ${formatUSD(b.estimatedCostUSD)}`,
+      `${hh}:00–${hh}:59 · ${compactTokens(b.totalTokens)} · ${b.requestCount} req · ${formatUSD(b.estimatedCostUSD)}`,
+      `${hh}:00–${hh}:59 · ${compactTokens(b.totalTokens)} · ${b.requestCount} вызов. · ${formatUSD(b.estimatedCostUSD)}`
+    );
+    return `
+      <div class="rhythm-bar-col" title="${escapeHtml(tip)}">
+        <div class="rhythm-bar ${metric > 0 ? 'has-val' : 'empty'} ${isPeak ? 'is-peak' : ''}" style="height:${hPct}%"></div>
+      </div>
+    `;
+  }).join('');
+
+  return `
+    <div class="rhythm-strip">
+      <div class="rhythm-head">
+        <span class="rhythm-title">${tr('24h 活跃节律', '24h Activity Rhythm')}</span>
+        <span class="muted mono">${escapeHtml(peakMeta)}</span>
+      </div>
+      <div class="rhythm-bars">${barsHtml}</div>
+      <div class="rhythm-axis mono">
+        <span>00</span>
+        <span>06</span>
+        <span>12</span>
+        <span>18</span>
+        <span>23</span>
+      </div>
+    </div>
+  `;
+}
+
+function toolCategoryMeta(category: string): { label: string; color: string } {
+  switch (category) {
+    case 'file': return { label: tr('文件', 'File'), color: 'var(--chart-1)' };
+    case 'search': return { label: tr('检索', 'Search'), color: 'var(--chart-2)' };
+    case 'shell': return { label: tr('终端', 'Shell'), color: 'var(--chart-3)' };
+    case 'mcp': return { label: 'MCP', color: 'var(--chart-4)' };
+    case 'web': return { label: tr('网页', 'Web'), color: 'var(--chart-6)' };
+    case 'agent': return { label: tr('协同', 'Agent'), color: 'var(--chart-5)' };
+    default: return { label: tr('其他', 'Other'), color: 'var(--text-tertiary)' };
+  }
+}
+
+function renderToolBreakdown(tools: ToolUsageSummaryDTO[]): string {
+  if (!Array.isArray(tools) || tools.length === 0) {
+    return `<div class="muted">${tr('所选周期暂无工具调用记录。', 'No tool usage recorded in this period.')}</div>`;
+  }
+
+  const totalCalls = Math.max(1, tools.reduce((acc, item) => acc + item.callCount, 0));
+  const categoryTotals = new Map<string, number>();
+  for (const item of tools) {
+    categoryTotals.set(item.category, (categoryTotals.get(item.category) ?? 0) + item.callCount);
+  }
+  const categoryEntries = Array.from(categoryTotals.entries())
+    .map(([category, count]) => ({ category, count, share: count / totalCalls }))
+    .sort((a, b) => b.count - a.count);
+
+  const sortedTools = [...tools].sort((a, b) => (
+    b.callCount !== a.callCount ? b.callCount - a.callCount : a.toolName.localeCompare(b.toolName)
+  ));
+  const topTools = sortedTools.slice(0, 24);
+  const maxCalls = Math.max(1, topTools[0]?.callCount ?? 1);
+
+  const catBarHtml = `
+    <div class="tool-cat-bar">
+      ${categoryEntries.map((c) => {
+        const meta = toolCategoryMeta(c.category);
+        const wPct = Math.max(2, c.share * 100);
+        return `<div class="tool-cat-seg" style="width:${wPct.toFixed(2)}%;background:${meta.color}" title="${escapeHtml(meta.label)}: ${c.count} (${Math.round(c.share * 100)}%)"></div>`;
+      }).join('')}
+    </div>
+    <div class="tool-cat-pills">
+      ${categoryEntries.map((c) => {
+        const meta = toolCategoryMeta(c.category);
+        return `
+          <span class="tool-cat-pill">
+            <span class="dot" style="background:${meta.color};flex-shrink:0;"></span>
+            <span>${escapeHtml(meta.label)}</span>
+            <span class="mono" style="color:var(--text-tertiary);">${c.count} · ${Math.round(c.share * 100)}%</span>
+          </span>
+        `;
+      }).join('')}
+    </div>
+  `;
+
+  const rowsHtml = topTools.map((tool) => {
+    const meta = toolCategoryMeta(tool.category);
+    const pct = Math.max(2, (tool.callCount / maxCalls) * 100);
+    const sharePct = tool.share * 100;
+    const shareStr = sharePct >= 10 ? `${Math.round(sharePct)}%` : `${sharePct.toFixed(1)}%`;
+    return `
+      <div class="tool-row">
+        <span class="tool-name mono" title="${escapeHtml(tool.toolName)}">
+          <span class="dot" style="display:inline-block;margin-right:5px;background:${meta.color}"></span>${escapeHtml(tool.toolName)}
+        </span>
+        <span class="tag-badge breakdown-meta-badge">${escapeHtml(meta.label)}</span>
+        <div class="linear-track">
+          <div class="linear-fill" style="width:${pct.toFixed(1)}%;background:${meta.color}"></div>
+        </div>
+        <span class="model-num mono" style="font-weight:600;">${tool.callCount}</span>
+        <span class="model-num mono" style="color:var(--text-secondary);">${shareStr}</span>
+      </div>
+    `;
+  }).join('');
+
+  return `
+    <div class="tool-matrix">
+      ${catBarHtml}
+      <div class="tool-rows">${rowsHtml}</div>
     </div>
   `;
 }
@@ -1686,7 +1950,7 @@ document.addEventListener('click', (e) => {
   }
   if (action === 'breakdown-dim' && actionEl?.dataset.dim) {
     const dim = actionEl.dataset.dim as BreakdownDim;
-    if (dim === 'model' || dim === 'project' || dim === 'session') {
+    if (dim === 'model' || dim === 'project' || dim === 'session' || dim === 'tool') {
       state.breakdownDim = dim;
       render();
     }
