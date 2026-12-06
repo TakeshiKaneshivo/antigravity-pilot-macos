@@ -58,7 +58,7 @@ struct MonitorDashboardView: View {
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 12) {
+            VStack(alignment: .leading, spacing: 8) {
                 headerStrip
 
                 if let err = monitorStore.lastLiveError {
@@ -90,7 +90,7 @@ struct MonitorDashboardView: View {
                 }
             }
             .padding(.horizontal, 22)
-            .padding(.vertical, 16)
+            .padding(.vertical, 10)
         }
     }
 
@@ -247,8 +247,8 @@ struct MonitorDashboardView: View {
     }
 
     private var contextCard: some View {
-        PilotCard(padding: 15) {
-            VStack(alignment: .leading, spacing: 12) {
+        PilotCard(padding: 11) {
+            VStack(alignment: .leading, spacing: 7) {
                 HStack(spacing: 8) {
                     Label(L10n.t("当前会话上下文", "Active Session Context", lang), systemImage: "cpu")
                         .font(.subheadline.weight(.semibold))
@@ -310,11 +310,11 @@ struct MonitorDashboardView: View {
                         PilotRingGauge(
                             fraction: ctx.usageFraction,
                             tint: contextTint(ctx.usageFraction),
-                            size: 72,
-                            lineWidth: 7
+                            size: 60,
+                            lineWidth: 6
                         )
 
-                        VStack(alignment: .leading, spacing: 8) {
+                        VStack(alignment: .leading, spacing: 6) {
                             HStack {
                                 Text(ctx.modelDisplayName)
                                     .font(.callout.weight(.semibold))
@@ -484,7 +484,7 @@ struct MonitorDashboardView: View {
             "\(item.category.localizedTitle(lang)) \(Int((item.fraction * 100).rounded()))%"
         }.joined(separator: " · ")
 
-        return VStack(alignment: .leading, spacing: 6) {
+        return VStack(alignment: .leading, spacing: 4) {
             GeometryReader { geo in
                 HStack(spacing: 1) {
                     ForEach(items) { item in
@@ -548,11 +548,11 @@ struct MonitorDashboardView: View {
                 .padding(.top, 2)
             }
         }
-        .padding(.top, 2)
+        .padding(.top, 0)
     }
 
     private func modelTracesSection(_ traces: [SessionModelUsageTrace]) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
+        VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 6) {
                 Button {
                     withAnimation(.easeInOut(duration: 0.16)) {
@@ -643,11 +643,11 @@ struct MonitorDashboardView: View {
                 }
             }
         }
-        .padding(.top, 2)
+        .padding(.top, 0)
     }
 
     private func compactMetricTile(title: String, value: String, subtitle: String? = nil) -> some View {
-        PilotRecessedBox(padding: 8) {
+        PilotRecessedBox(padding: 6) {
             VStack(alignment: .leading, spacing: 2) {
                 Text(title)
                     .font(.caption2)
@@ -683,8 +683,8 @@ struct MonitorDashboardView: View {
     }
 
     private var quotaSection: some View {
-        PilotCard(padding: 15) {
-            VStack(alignment: .leading, spacing: 10) {
+        PilotCard(padding: 11) {
+            VStack(alignment: .leading, spacing: 7) {
                 HStack {
                     Label(
                         L10n.t(
@@ -706,7 +706,7 @@ struct MonitorDashboardView: View {
                         .foregroundStyle(.secondary)
                         .padding(.vertical, 6)
                 } else {
-                    VStack(spacing: 8) {
+                    VStack(spacing: 6) {
                         ForEach(monitorStore.quotaPools) { pool in
                             quotaPoolCard(pool)
                         }
@@ -720,8 +720,8 @@ struct MonitorDashboardView: View {
         let isExpanded = expandedPoolIds.contains(pool.id)
         let tint: Color = pool.remainingPercent <= 15 ? .red : (pool.remainingPercent <= 35 ? .orange : .green)
 
-        return PilotRecessedBox(padding: 11) {
-            VStack(alignment: .leading, spacing: 8) {
+        return PilotRecessedBox(padding: 8) {
+            VStack(alignment: .leading, spacing: 5) {
                 HStack {
                     Text(pool.title)
                         .font(.callout.weight(.medium))

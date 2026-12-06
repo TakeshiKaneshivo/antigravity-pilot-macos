@@ -97,7 +97,6 @@ struct UsageHeatmapView: View {
     @ObservedObject var monitorStore: MonitorStore
 
     @State private var selectedPeriod: UsagePeriod = .days30
-    @State private var cycleScope: UsageCycleScope = .period(.days30)
     @State private var sourceFilter: UsageSourceFilter = .all
     @State private var dailyChartMode: DailyChartMode = .daily
     @State private var breakdownDimension: UsageBreakdownDimension = .model
@@ -107,7 +106,6 @@ struct UsageHeatmapView: View {
     @State private var chartHoverDateKey: String?
     @State private var chartHoverHour: Int?
     @State private var selectedProjectDrilldownKey: String?
-    @State private var showQuotaEstimatePopover = false
 
     private var isPrivacyMasked: Bool {
         appModel.config.privacyMaskEnabled || envPrivacyMaskEnabled
@@ -119,51 +117,6 @@ struct UsageHeatmapView: View {
 
     private var sourceScopedHistory: UsageHistorySnapshot {
         monitorStore.usageHistory.filtered(by: sourceFilter)
-    }
-
-    private var activeHistory: UsageHistorySnapshot {
-        switch cycleScope {
-        case .period:
-            return sourceScopedHistory
-        case .quota5h(let start, let end), .quotaWeekly(let start, let end):
-            return monitorStore.usageHistory.quotaWindowSummary(start: start, end: end, source: sourceFilter)
-        }
-    }
-
-    private var activePeriodKey: UsagePeriod {
-        switch cycleScope {
-        case .period(let p):
-            return p
-        case .quota5h, .quotaWeekly:
-            return .all
-        }
-    }
-
-    private var isQuotaCycleActive: Bool {
-        switch cycleScope {
-        case .period:
-            return false
-        case .quota5h, .quotaWeekly:
-            return true
-        }
-    }
-
-    private var liveFiveHourWindow: (start: Date, end: Date)? {
-        let buckets = monitorStore.quotaPools.flatMap(\.buckets).filter { $0.windowKind == .fiveHour && $0.resetTime != nil }
-        guard let best = buckets.min(by: { $0.remainingFraction < $1.remainingFraction }),
-              let end = best.resetTime else {
-            return nil
-        }
-        return (end.addingTimeInterval(-5 * 3600), end)
-    }
-
-    private var liveWeeklyWindow: (start: Date, end: Date)? {
-        let buckets = monitorStore.quotaPools.flatMap(\.buckets).filter { $0.windowKind == .weekly && $0.resetTime != nil }
-        guard let best = buckets.min(by: { $0.remainingFraction < $1.remainingFraction }),
-              let end = best.resetTime else {
-            return nil
-        }
-        return (end.addingTimeInterval(-7 * 86400), end)
     }
 
     var body: some View {
@@ -188,28 +141,28 @@ struct UsageHeatmapView: View {
     }
 
     private var currentTotal: DailyUsageBucket {
-        activeHistory.totalsByPeriod[activePeriodKey]
+        sourceScopedHistory.totalsByPeriod[selectedPeriod]
             ?? DailyUsageBucket(dateKey: "", inputTokens: 0, cacheReadTokens: 0, outputTokens: 0, requestCount: 0, estimatedCostUSD: 0, cacheSavingsUSD: 0)
     }
 
     private var currentModels: [ModelUsageSummary] {
-        activeHistory.modelSummariesByPeriod[activePeriodKey] ?? []
+        sourceScopedHistory.modelSummariesByPeriod[selectedPeriod] ?? []
     }
 
     private var currentProjects: [ProjectUsageSummary] {
-        activeHistory.projectSummariesByPeriod[activePeriodKey] ?? []
+        sourceScopedHistory.projectSummariesByPeriod[selectedPeriod] ?? []
     }
 
     private var currentSessions: [SessionUsageSummary] {
-        activeHistory.sessionSummariesByPeriod[activePeriodKey] ?? []
+        sourceScopedHistory.sessionSummariesByPeriod[selectedPeriod] ?? []
     }
 
     private var currentTools: [ToolUsageSummary] {
-        activeHistory.toolSummariesByPeriod[activePeriodKey] ?? []
+        sourceScopedHistory.toolSummariesByPeriod[selectedPeriod] ?? []
     }
 
     private var currentHourlyBuckets: [HourlyUsageBucket] {
-        activeHistory.hourlyBucketsByPeriod[activePeriodKey] ?? []
+        sourceScopedHistory.hourlyBucketsByPeriod[selectedPeriod] ?? []
     }
 
     private var displayedModelEntries: [BreakdownChartEntry] {
@@ -329,17 +282,6 @@ struct UsageHeatmapView: View {
         }
     }
 
-    private var activeCycleTitle: String {
-        switch cycleScope {
-        case .period(let p):
-            return p.localizedTitle(lang)
-        case .quota5h:
-            return L10n.t(zhHans: "5h 周期", zhHant: "5h 週期", en: "5h Cycle", ru: "Цикл 5ч", lang)
-        case .quotaWeekly:
-            return L10n.t(zhHans: "每周周期", zhHant: "每週週期", en: "Weekly", ru: "Неделя", lang)
-        }
-    }
-
     private func archiveCount(for filter: UsageSourceFilter) -> Int {
         let hist = monitorStore.usageHistory
         switch filter {
@@ -382,135 +324,16 @@ struct UsageHeatmapView: View {
     }
 
     private var headerControls: some View {
-        let periodBinding = Binding<UsagePeriod?>(
-            get: {
-                if case .period(let p) = cycleScope { return p }
-                return nil
-            },
-            set: { newPeriod in
-                if let p = newPeriod {
-                    selectedPeriod = p
-                    cycleScope = .period(p)
-                }
-            }
-        )
-        let quotaMenuLabel: String = {
-            switch cycleScope {
-            case .period:
-                return L10n.t(zhHans: "配额周期", zhHant: "配額週期", en: "Quota Cycle", ru: "Цикл квот", lang)
-            case .quota5h:
-                return L10n.t(zhHans: "5h 周期", zhHant: "5h 週期", en: "5h Cycle", ru: "5ч цикл", lang)
-            case .quotaWeekly:
-                return L10n.t(zhHans: "每周周期", zhHant: "每週週期", en: "Weekly", ru: "Неделя", lang)
-            }
-        }()
-        let quotaTint: Color = isQuotaCycleActive ? .accentColor : .secondary
-
-        return HStack(spacing: 6) {
-            Picker("", selection: periodBinding) {
+        HStack(spacing: 8) {
+            Picker("", selection: $selectedPeriod) {
                 ForEach(UsagePeriod.allCases) { period in
-                    Text(compactPeriodLabel(period)).tag(Optional(period))
+                    Text(compactPeriodLabel(period)).tag(period)
                 }
             }
             .labelsHidden()
             .pickerStyle(.segmented)
             .controlSize(.small)
-            .frame(width: 224)
-
-            HStack(spacing: 3) {
-                Menu {
-                    Button {
-                        if let w = liveFiveHourWindow {
-                            cycleScope = .quota5h(windowStart: w.start, windowEnd: w.end)
-                        }
-                    } label: {
-                        HStack {
-                            Text(L10n.t(zhHans: "当前 5h 周期", zhHant: "目前 5h 週期", en: "Current 5h Cycle", ru: "Текущий 5ч цикл", lang))
-                            if case .quota5h = cycleScope {
-                                Image(systemName: "checkmark")
-                            }
-                        }
-                    }
-                    .disabled(liveFiveHourWindow == nil)
-
-                    Button {
-                        if let w = liveWeeklyWindow {
-                            cycleScope = .quotaWeekly(windowStart: w.start, windowEnd: w.end)
-                        }
-                    } label: {
-                        HStack {
-                            Text(L10n.t(zhHans: "当前每周周期", zhHant: "目前每週週期", en: "Current Weekly Cycle", ru: "Текущий нед. цикл", lang))
-                            if case .quotaWeekly = cycleScope {
-                                Image(systemName: "checkmark")
-                            }
-                        }
-                    }
-                    .disabled(liveWeeklyWindow == nil)
-
-                    Divider()
-
-                    Button {
-                        showQuotaEstimatePopover = true
-                    } label: {
-                        Label(
-                            L10n.t(
-                                zhHans: "100% 满额等效估算…",
-                                zhHant: "100% 滿額等效估算…",
-                                en: "100% Full Quota Estimate…",
-                                ru: "Оценка 100% квоты…",
-                                lang
-                            ),
-                            systemImage: "gauge.with.dots.needle.67percent"
-                        )
-                    }
-
-                    if isQuotaCycleActive {
-                        Divider()
-                        Button {
-                            cycleScope = .period(selectedPeriod)
-                        } label: {
-                            Label(
-                                L10n.t(zhHans: "退出周期筛选", zhHant: "退出週期篩選", en: "Clear Quota Cycle", ru: "Сбросить цикл", lang),
-                                systemImage: "xmark.circle"
-                            )
-                        }
-                    }
-                } label: {
-                    HStack(spacing: 3) {
-                        Text(quotaMenuLabel)
-                            .font(.caption.weight(.medium))
-                            .lineLimit(1)
-                        Image(systemName: "chevron.down")
-                            .font(.system(size: 8.5, weight: .semibold))
-                    }
-                    .foregroundStyle(quotaTint)
-                }
-                .menuStyle(.borderlessButton)
-                .menuIndicator(.hidden)
-                .fixedSize()
-
-                if isQuotaCycleActive {
-                    Button {
-                        cycleScope = .period(selectedPeriod)
-                    } label: {
-                        Image(systemName: "xmark.circle.fill")
-                            .font(.system(size: 10.5))
-                            .foregroundStyle(Color.accentColor.opacity(0.85))
-                    }
-                    .buttonStyle(.plain)
-                    .help(L10n.t(zhHans: "退出配额周期筛选", zhHant: "退出配額週期篩選", en: "Exit quota cycle filter", ru: "Сбросить фильтр цикла", lang))
-                }
-            }
-            .padding(.horizontal, 8)
-            .padding(.vertical, 3.5)
-            .background(Capsule().fill(quotaTint.opacity(isQuotaCycleActive ? 0.14 : 0.08)))
-            .overlay(
-                Capsule()
-                    .strokeBorder(quotaTint.opacity(isQuotaCycleActive ? 0.30 : 0.18), lineWidth: 1)
-            )
-            .popover(isPresented: $showQuotaEstimatePopover, arrowEdge: .bottom) {
-                quotaEstimatePopover
-            }
+            .frame(width: 264)
 
             Spacer(minLength: 4)
 
@@ -594,157 +417,6 @@ struct UsageHeatmapView: View {
         }
     }
 
-    @ViewBuilder
-    private var quotaEstimatePopover: some View {
-        let estimates = monitorStore.usageHistory.estimateQuotaValues(
-            pools: monitorStore.quotaPools,
-            source: sourceFilter
-        )
-
-        VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 6) {
-                Image(systemName: "gauge.with.dots.needle.67percent")
-                    .foregroundStyle(Color.accentColor)
-                Text(L10n.t(
-                    zhHans: "100% 满额等效 API 价值估算",
-                    zhHant: "100% 滿額等效 API 價值估算",
-                    en: "100% Full Quota Equivalent Value",
-                    ru: "Эквивалент 100% квоты по API",
-                    lang
-                ))
-                .font(.subheadline.weight(.semibold))
-                Spacer()
-                Text(sourceMenuTitle(sourceFilter))
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
-            }
-
-            if estimates.isEmpty {
-                Text(L10n.t(
-                    zhHans: "暂无可用的 5h 或每周官方配额窗口数据（需先连接运行中的 Antigravity）。",
-                    zhHant: "暫無可用的 5h 或每週官方配額視窗資料（需先連線執行中的 Antigravity）。",
-                    en: "No active 5h or weekly quota window data available (connect to running Antigravity first).",
-                    ru: "Нет активных данных окон 5ч или недели (сначала подключитесь к Antigravity).",
-                    lang
-                ))
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.vertical, 6)
-            } else {
-                ScrollView {
-                    VStack(spacing: 8) {
-                        ForEach(estimates) { est in
-                            let usedPct = Int((est.usedFraction * 100).rounded())
-                            let hitPct = Int((est.cacheHitRate * 100).rounded())
-                            PilotRecessedBox(padding: 9) {
-                                VStack(alignment: .leading, spacing: 5) {
-                                    HStack(spacing: 6) {
-                                        Text(est.poolTitle)
-                                            .font(.caption.weight(.semibold))
-                                            .lineLimit(1)
-                                        Text(est.windowKind.shortLabel(lang))
-                                            .font(.system(size: 9.5, weight: .semibold))
-                                            .padding(.horizontal, 5)
-                                            .padding(.vertical, 1.5)
-                                            .background(Capsule().fill(Color.accentColor.opacity(0.14)))
-                                            .foregroundStyle(Color.accentColor)
-                                        Spacer()
-                                        Text("Cache \(hitPct)%")
-                                            .font(.system(size: 9.5, weight: .medium, design: .rounded))
-                                            .monospacedDigit()
-                                            .padding(.horizontal, 5)
-                                            .padding(.vertical, 1.5)
-                                            .background(Capsule().fill(Color.teal.opacity(0.14)))
-                                            .foregroundStyle(.teal)
-                                    }
-
-                                    HStack(spacing: 8) {
-                                        Text(L10n.t(
-                                            zhHans: "已用 \(usedPct)% · 窗口消耗 \(TokenFormatting.usd(est.windowCostUSD)) · \(TokenFormatting.compactTokens(est.windowTokens))",
-                                            zhHant: "已用 \(usedPct)% · 視窗消耗 \(TokenFormatting.usd(est.windowCostUSD)) · \(TokenFormatting.compactTokens(est.windowTokens))",
-                                            en: "Used \(usedPct)% · Spent \(TokenFormatting.usd(est.windowCostUSD)) · \(TokenFormatting.compactTokens(est.windowTokens))",
-                                            ru: "Исп. \(usedPct)% · Потрачено \(TokenFormatting.usd(est.windowCostUSD)) · \(TokenFormatting.compactTokens(est.windowTokens))",
-                                            lang
-                                        ))
-                                        .font(.caption2)
-                                        .monospacedDigit()
-                                        .foregroundStyle(.secondary)
-                                        Spacer()
-                                    }
-
-                                    switch est.confidence {
-                                    case .insufficientSample:
-                                        Text(L10n.t(
-                                            zhHans: "样本不足（已用 <5% 或暂无调用），暂不外推 100% 满额价值",
-                                            zhHant: "樣本不足（已用 <5% 或暫無呼叫），暫不外推 100% 滿額價值",
-                                            en: "Insufficient sample (<5% used or 0 calls) — full-quota extrapolation withheld",
-                                            ru: "Мало данных (<5% или 0 вызовов) — оценка 100% скрыта",
-                                            lang
-                                        ))
-                                        .font(.caption2)
-                                        .foregroundStyle(.secondary)
-                                    case .roughEstimate:
-                                        HStack(spacing: 6) {
-                                            Text(L10n.t(
-                                                zhHans: "粗略估算 (<15%)",
-                                                zhHant: "粗略估算 (<15%)",
-                                                en: "Rough est. (<15%)",
-                                                ru: "Прибл. (<15%)",
-                                                lang
-                                            ))
-                                            .font(.system(size: 9.5, weight: .semibold))
-                                            .padding(.horizontal, 5)
-                                            .padding(.vertical, 1.5)
-                                            .background(Capsule().fill(Color.orange.opacity(0.16)))
-                                            .foregroundStyle(.orange)
-                                            if let projCost = est.projectedFullCostUSD, let projTok = est.projectedFullTokens {
-                                                Text("≈ \(TokenFormatting.usd(projCost)) · \(TokenFormatting.compactTokens(projTok))")
-                                                    .font(.system(.caption, design: .rounded).weight(.bold))
-                                                    .monospacedDigit()
-                                            }
-                                        }
-                                    case .normal:
-                                        if let projCost = est.projectedFullCostUSD, let projTok = est.projectedFullTokens {
-                                            HStack(spacing: 6) {
-                                                Text(L10n.t(
-                                                    zhHans: "100% 满额等效：",
-                                                    zhHant: "100% 滿額等效：",
-                                                    en: "100% Equivalent:",
-                                                    ru: "Эквивалент 100%:",
-                                                    lang
-                                                ))
-                                                .font(.caption2)
-                                                .foregroundStyle(.secondary)
-                                                Text("≈ \(TokenFormatting.usd(projCost)) · \(TokenFormatting.compactTokens(projTok))")
-                                                    .font(.system(.caption, design: .rounded).weight(.bold))
-                                                    .monospacedDigit()
-                                                    .foregroundStyle(.primary)
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-                .frame(maxHeight: 280)
-            }
-
-            Text(L10n.t(
-                zhHans: "按当前窗口实际消耗 ÷ 已用配额比例线性外推，受缓存命中率影响。",
-                zhHant: "按目前視窗實際消耗 ÷ 已用配額比例線性外推，受快取命中率影響。",
-                en: "Linearly extrapolated from window spend ÷ used quota fraction; depends on cache hit rate.",
-                ru: "Линейная экстраполяция по расходу окна ÷ доле квоты; зависит от кэша.",
-                lang
-            ))
-            .font(.system(size: 10))
-            .foregroundStyle(.tertiary)
-        }
-        .padding(14)
-        .frame(width: 390)
-    }
-
     private func compactBadgeUSD(_ value: Double) -> String {
         if value >= 100 {
             return String(format: "$%.0f", value)
@@ -796,11 +468,12 @@ struct UsageHeatmapView: View {
             if overReqs > 0 {
                 return "\(overReqs) >200K"
             }
+            let periodTitle = selectedPeriod.localizedTitle(lang)
             return L10n.t(
-                zhHans: "\(activeCycleTitle) PLANNER 轮次",
-                zhHant: "\(activeCycleTitle) PLANNER 輪次",
-                en: "\(activeCycleTitle) turns",
-                ru: "\(activeCycleTitle) шагов",
+                zhHans: "\(periodTitle) PLANNER 轮次",
+                zhHant: "\(periodTitle) PLANNER 輪次",
+                en: "\(periodTitle) turns",
+                ru: "\(periodTitle) шагов",
                 lang
             )
         }()
@@ -1039,7 +712,7 @@ struct UsageHeatmapView: View {
     }
 
     private var dailyChartCard: some View {
-        let recent = Array(activeHistory.dailyBuckets.suffix(14))
+        let recent = Array(sourceScopedHistory.dailyBuckets.suffix(14))
         let hourly = currentHourlyBuckets
 
         return PilotCard(padding: 10, fillHeight: true) {
@@ -1385,7 +1058,7 @@ struct UsageHeatmapView: View {
                     )
                 case .project:
                     if let projKey = selectedProjectDrilldownKey,
-                       let detail = activeHistory.projectDrilldownsByPeriod[activePeriodKey]?[projKey] {
+                       let detail = sourceScopedHistory.projectDrilldownsByPeriod[selectedPeriod]?[projKey] {
                         projectDrilldownView(detail)
                     } else {
                         donutBreakdownBody(
@@ -1459,7 +1132,7 @@ struct UsageHeatmapView: View {
                         let isHovered = hoveredBreakdownId == item.id
                         let canDrilldown = isProjectClickable
                             && item.id != "__others__"
-                            && activeHistory.projectDrilldownsByPeriod[activePeriodKey]?[item.id] != nil
+                            && sourceScopedHistory.projectDrilldownsByPeriod[selectedPeriod]?[item.id] != nil
                         HStack(spacing: 8) {
                             HStack(spacing: 5) {
                                 Circle()
