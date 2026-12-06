@@ -493,6 +493,119 @@ final class SystemNotificationService: NSObject, UNUserNotificationCenterDelegat
         )
     }
 
+    func postLowQuotaAlert(
+        poolTitle: String,
+        windowKind: QuotaWindowKind,
+        remainingPercent: Int,
+        resetTime: Date?,
+        config: ProxyConfig
+    ) {
+        guard config.notifyOnLowQuota else { return }
+        guard shouldDeliver(dedupKey: "low_quota|\(poolTitle)|\(windowKind.rawValue)", cooldownSec: 60.0) else { return }
+
+        let lang = config.appLanguage
+        let windowLabel = windowKind.shortLabel(lang)
+        let title = L10n.t(
+            zhHans: "模型配额低水位预警",
+            zhHant: "模型配額低水位預警",
+            en: "Low Model Quota Warning",
+            ru: "Низкий остаток квоты",
+            lang
+        )
+        let resetPart: String = {
+            guard let resetTime else { return "" }
+            let countdown = QuotaCountdownFormatter.full(resetTime: resetTime, lang: lang)
+            let isCJK = lang.resolved == .zhHans || lang.resolved == .zhHant
+            return isCJK ? "（\(countdown)）" : " (\(countdown))"
+        }()
+        let body = L10n.t(
+            zhHans: "\(poolTitle)（\(windowLabel)）仅剩 \(remainingPercent)%\(resetPart)。",
+            zhHant: "\(poolTitle)（\(windowLabel)）僅剩 \(remainingPercent)%\(resetPart)。",
+            en: "\(poolTitle) (\(windowLabel)) is down to \(remainingPercent)%\(resetPart).",
+            ru: "\(poolTitle) (\(windowLabel)): осталось \(remainingPercent)%\(resetPart).",
+            lang
+        )
+
+        postGenericNotification(
+            identifier: "pilot.low-quota.\(poolTitle).\(windowKind.rawValue)",
+            title: title,
+            subtitle: nil,
+            body: body,
+            action: "openMonitor"
+        )
+    }
+
+    nonisolated static func resolvedHighContextSubtitle(title: String, privacyMaskEnabled: Bool) -> String? {
+        let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        return privacyMaskEnabled ? PrivacyMasker.maskSessionTitle(trimmed) : trimmed
+    }
+
+    func postHighContextAlert(
+        cascadeId: String,
+        title: String,
+        kind: HighContextAlertKind,
+        activeContextTokens: Int,
+        contextLimitTokens: Int,
+        usagePercent: Int,
+        config: ProxyConfig
+    ) {
+        guard config.notifyOnHighContext else { return }
+        if config.notifyOnlyWhenBackground && isAntigravityFrontmost() {
+            return
+        }
+        let cidKey = cascadeId.isEmpty ? "default" : cascadeId.lowercased()
+        guard shouldDeliver(dedupKey: "high_context|\(cidKey)|\(kind.rawValue)", cooldownSec: 30.0) else { return }
+
+        let lang = config.appLanguage
+        let usedText = TokenFormatting.compactTokens(activeContextTokens)
+        let limitText = TokenFormatting.compactTokens(contextLimitTokens)
+        let subtitle = Self.resolvedHighContextSubtitle(title: title, privacyMaskEnabled: config.privacyMaskEnabled)
+
+        let notifTitle: String
+        let body: String
+        switch kind {
+        case .percent80:
+            notifTitle = L10n.t(
+                zhHans: "会话上下文接近上限",
+                zhHant: "工作階段上下文接近上限",
+                en: "Session Context Nearing Limit",
+                ru: "Контекст сессии почти заполнен",
+                lang
+            )
+            body = L10n.t(
+                zhHans: "已使用 \(usedText) / \(limitText)（\(usagePercent)%），建议适时压缩或开启新会话。",
+                zhHant: "已使用 \(usedText) / \(limitText)（\(usagePercent)%），建議適時壓縮或開啟新工作階段。",
+                en: "Using \(usedText) / \(limitText) (\(usagePercent)%). Consider compacting or starting a new session.",
+                ru: "Использовано \(usedText) / \(limitText) (\(usagePercent)%). Рекомендуется сжатие или новая сессия.",
+                lang
+            )
+        case .crossed200k:
+            notifTitle = L10n.t(
+                zhHans: "会话上下文已跨过 200K 长文本线",
+                zhHant: "工作階段上下文已跨過 200K 長文本線",
+                en: "Session Context Crossed 200K Tier",
+                ru: "Контекст сессии превысил 200K",
+                lang
+            )
+            body = L10n.t(
+                zhHans: "已使用 \(usedText) / \(limitText)（\(usagePercent)%），已进入 >200K 长上下文区间。",
+                zhHant: "已使用 \(usedText) / \(limitText)（\(usagePercent)%），已進入 >200K 長上下文區間。",
+                en: "Using \(usedText) / \(limitText) (\(usagePercent)%), entering the >200K long-context tier.",
+                ru: "Использовано \(usedText) / \(limitText) (\(usagePercent)%), активен порог >200K.",
+                lang
+            )
+        }
+
+        postGenericNotification(
+            identifier: "pilot.high-context.\(cidKey).\(kind.rawValue)",
+            title: notifTitle,
+            subtitle: subtitle,
+            body: body,
+            action: "openMonitor"
+        )
+    }
+
     nonisolated static func shouldNotifyVersionUpdate(
         version: String,
         skippedVersion: String?,

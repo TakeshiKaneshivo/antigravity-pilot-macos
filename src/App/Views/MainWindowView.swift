@@ -138,7 +138,7 @@ struct MainWindowView: View {
                         case .monitor:
                             MonitorDashboardView(appModel: appModel, monitorStore: monitorStore)
                         case .usage:
-                            UsageHeatmapView(monitorStore: monitorStore)
+                            UsageHeatmapView(appModel: appModel, monitorStore: monitorStore)
                         case .plugin:
                             InAppPluginView(appModel: appModel)
                         case .settings:
@@ -158,6 +158,7 @@ struct MainWindowView: View {
         }
         .environment(\.appLanguage, lang)
         .environment(\.chartPalette, appModel.config.chartPalette)
+        .environment(\.privacyMaskEnabled, appModel.config.privacyMaskEnabled)
         .frame(width: 820, height: 590)
         .onAppear {
             monitorStore.setInteractiveVisible(true)

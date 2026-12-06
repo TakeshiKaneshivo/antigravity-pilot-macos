@@ -102,16 +102,43 @@ final class BuilderAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegat
             || appModel.config.autoCheckUpdates
             || appModel.config.notifyOnTaskComplete
             || appModel.config.notifyOnApprovalNeeded
-            || appModel.config.notifyOnQuotaRecovered {
+            || appModel.config.notifyOnQuotaRecovered
+            || appModel.config.notifyOnLowQuota
+            || appModel.config.notifyOnHighContext {
             notificationService.requestAuthorizationIfNeeded()
         }
 
+        monitorStore.excludedQuotaKeysProvider = { [weak self] in
+            Set(self?.appModel.config.excludedMenuBarQuotaKeys ?? [])
+        }
         monitorStore.onQuotaRecovered = { [weak self] event in
             guard let self else { return }
             self.notificationService.postQuotaRecovered(
                 poolTitle: event.poolTitle,
                 windowKind: event.windowKind,
                 remainingPercent: event.remainingPercent,
+                config: self.appModel.config
+            )
+        }
+        monitorStore.onLowQuotaAlert = { [weak self] event in
+            guard let self else { return }
+            self.notificationService.postLowQuotaAlert(
+                poolTitle: event.poolTitle,
+                windowKind: event.windowKind,
+                remainingPercent: event.remainingPercent,
+                resetTime: event.resetTime,
+                config: self.appModel.config
+            )
+        }
+        monitorStore.onHighContextAlert = { [weak self] event in
+            guard let self else { return }
+            self.notificationService.postHighContextAlert(
+                cascadeId: event.cascadeId,
+                title: event.title,
+                kind: event.kind,
+                activeContextTokens: event.activeContextTokens,
+                contextLimitTokens: event.contextLimitTokens,
+                usagePercent: event.usagePercent,
                 config: self.appModel.config
             )
         }
@@ -3147,6 +3174,454 @@ enum SmokeTestRunner {
         } catch {
             check(false, "SigningIdentityManager isolated smoke test failed: \(error.localizedDescription)")
         }
+
+        // 51. TranscriptScanner v5 (tool_calls, hourOfDay, Gemini CLI JSON, UsageSourceFilter, 5h/weekly slicing, QuotaValueEstimate)
+        let v5TmpRoot = FileManager.default.temporaryDirectory
+            .appendingPathComponent("pilot-v5-scan-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: v5TmpRoot) }
+        let v5DesktopBrain = v5TmpRoot.appendingPathComponent("desktop/brain/sess-desk/.system_generated/logs", isDirectory: true)
+        let v5CliBrain = v5TmpRoot.appendingPathComponent("cli/brain/sess-cli/.system_generated/logs", isDirectory: true)
+        let v5GemChats = v5TmpRoot.appendingPathComponent("gemcli/tmp/proj-a/chats", isDirectory: true)
+        try? FileManager.default.createDirectory(at: v5DesktopBrain, withIntermediateDirectories: true)
+        try? FileManager.default.createDirectory(at: v5CliBrain, withIntermediateDirectories: true)
+        try? FileManager.default.createDirectory(at: v5GemChats, withIntermediateDirectories: true)
+
+        let v5Now = Date()
+        let v5Iso = ISO8601DateFormatter()
+        v5Iso.formatOptions = [.withInternetDateTime]
+        let tRecent = v5Now.addingTimeInterval(-3600)       // 1h ago (inside 5h and weekly)
+        let tOlder = v5Now.addingTimeInterval(-48 * 3600)   // 48h ago (inside weekly, outside 5h)
+        let tRecentISO = v5Iso.string(from: tRecent)
+        let tOlderISO = v5Iso.string(from: tOlder)
+        let expectedRecentHour = Calendar.current.component(.hour, from: tRecent)
+
+        let deskLines = [
+            "{\"step_index\":1,\"type\":\"PLANNER_RESPONSE\",\"created_at\":\"\(tRecentISO)\",\"model\":\"gemini-4-neon\",\"input_tokens\":10000,\"cache_read_tokens\":5000,\"output_tokens\":1000,\"tool_calls\":[{\"name\":\"run_command\"},{\"function\":{\"name\":\"read_file\"}}]}",
+            "{\"step_index\":2,\"type\":\"PLANNER_RESPONSE\",\"created_at\":\"\(tRecentISO)\",\"model\":\"gemini-4-neon\",\"input_tokens\":8000,\"cache_read_tokens\":2000,\"output_tokens\":500,\"tool_calls\":[\"grep_search\"]}",
+            "{\"step_index\":3,\"type\":\"PLANNER_RESPONSE\",\"created_at\":\"\(tOlderISO)\",\"model\":\"claude-opus-5-5-high\",\"input_tokens\":20000,\"cache_read_tokens\":10000,\"output_tokens\":2000,\"tool_calls\":123}"
+        ].joined(separator: "\n") + "\n"
+        try? Data(deskLines.utf8).write(to: v5DesktopBrain.appendingPathComponent("transcript.jsonl"))
+
+        let cliLines = "{\"step_index\":1,\"type\":\"PLANNER_RESPONSE\",\"created_at\":\"\(tRecentISO)\",\"model\":\"gemini-4-neon\",\"input_tokens\":4000,\"cache_read_tokens\":1000,\"output_tokens\":400}\n"
+        try? Data(cliLines.utf8).write(to: v5CliBrain.appendingPathComponent("transcript.jsonl"))
+
+        let gemSessionJSON = """
+        {
+          "sessionId": "gem-sess-1",
+          "messages": [
+            {
+              "id": "m1",
+              "timestamp": "\(tRecentISO)",
+              "type": "gemini",
+              "model": "gemini-2.5-pro",
+              "tokens": { "input": 5000, "cached": 2000, "output": 500, "thoughts": 100 },
+              "toolCalls": [{ "name": "shell" }]
+            }
+          ]
+        }
+        """
+        try? Data(gemSessionJSON.utf8).write(to: v5GemChats.appendingPathComponent("session-gem1.json"))
+
+        let v5CacheURL = v5TmpRoot.appendingPathComponent("usage_cache.json")
+        let v5Roots = [
+            TranscriptScanner.ArchiveRoot(
+                brainDir: v5TmpRoot.appendingPathComponent("desktop/brain", isDirectory: true),
+                rootDir: v5TmpRoot.appendingPathComponent("desktop", isDirectory: true),
+                source: .desktop
+            ),
+            TranscriptScanner.ArchiveRoot(
+                brainDir: v5TmpRoot.appendingPathComponent("cli/brain", isDirectory: true),
+                rootDir: v5TmpRoot.appendingPathComponent("cli", isDirectory: true),
+                source: .cli
+            ),
+            TranscriptScanner.ArchiveRoot(
+                brainDir: v5TmpRoot.appendingPathComponent("gemcli/brain", isDirectory: true),
+                rootDir: v5TmpRoot.appendingPathComponent("gemcli", isDirectory: true),
+                source: .geminiCLI
+            )
+        ]
+        let v5Snap = TranscriptScanner.scanMultiSource(
+            roots: v5Roots,
+            cacheURL: v5CacheURL,
+            pricingSource: .empty,
+            liveSessions: []
+        )
+        let cacheVersion = (try? JSONSerialization.jsonObject(with: Data(contentsOf: v5CacheURL)) as? [String: Any])?["version"] as? Int
+        let toolNames = Set((v5Snap.toolSummariesByPeriod[.all] ?? []).map(\.toolName))
+        let deskOnlySnap = v5Snap.filtered(by: .desktop)
+        let cliOnlySnap = v5Snap.filtered(by: .cli)
+        let gemOnlySnap = v5Snap.filtered(by: .geminiCLI)
+        let win5hSnap = v5Snap.quotaWindowSummary(start: v5Now.addingTimeInterval(-5 * 3600), end: v5Now, source: .desktop)
+        let winWkSnap = v5Snap.quotaWindowSummary(start: v5Now.addingTimeInterval(-7 * 86400), end: v5Now, source: .desktop)
+
+        let estPoolInsuff = QuotaPoolGroup(
+            id: "est-insuff",
+            title: "Gemini Models",
+            remainingFraction: 0.97,
+            resetTime: v5Now.addingTimeInterval(3600),
+            models: [ModelQuotaItem(id: "m1", label: "Gemini 4 Neon", modelId: "gemini-4-neon", remainingFraction: 0.97, resetTime: nil, resetTimeISO: nil, tagTitle: nil)],
+            buckets: [
+                QuotaWindowBucket(id: "b-insuff", windowKind: .fiveHour, displayName: "5h", remainingFraction: 0.97, resetTime: v5Now.addingTimeInterval(3600), resetTimeISO: nil, description: nil),
+                QuotaWindowBucket(id: "b-rough", windowKind: .weekly, displayName: "Weekly", remainingFraction: 0.90, resetTime: v5Now.addingTimeInterval(3600 * 24), resetTimeISO: nil, description: nil)
+            ]
+        )
+        let estPoolNormal = QuotaPoolGroup(
+            id: "est-norm",
+            title: "Claude and GPT models",
+            remainingFraction: 0.70,
+            resetTime: v5Now.addingTimeInterval(3600 * 24),
+            models: [ModelQuotaItem(id: "m2", label: "Claude Opus", modelId: "claude-opus-5-5-high", remainingFraction: 0.70, resetTime: nil, resetTimeISO: nil, tagTitle: nil)],
+            buckets: [
+                QuotaWindowBucket(id: "b-norm", windowKind: .weekly, displayName: "Weekly", remainingFraction: 0.70, resetTime: v5Now.addingTimeInterval(3600 * 24), resetTimeISO: nil, description: nil)
+            ]
+        )
+        let quotaEstimates = v5Snap.estimateQuotaValues(pools: [estPoolInsuff, estPoolNormal], source: .all, now: v5Now)
+        let estInsuffItem = quotaEstimates.first(where: { $0.id.contains("b-insuff") })
+        let estRoughItem = quotaEstimates.first(where: { $0.id.contains("b-rough") })
+        let estNormItem = quotaEstimates.first(where: { $0.id.contains("b-norm") })
+
+        check(
+            cacheVersion == 5
+                && v5Snap.desktopArchiveCount == 1
+                && v5Snap.cliArchiveCount == 1
+                && v5Snap.geminiCLIArchiveCount == 1
+                && toolNames.contains("run_command")
+                && toolNames.contains("read_file")
+                && toolNames.contains("grep_search")
+                && toolNames.contains("shell")
+                && (v5Snap.hourlyBucketsByPeriod[.all]?.contains(where: { $0.hour == expectedRecentHour && $0.requestCount >= 3 }) ?? false)
+                && (deskOnlySnap.totalsByPeriod[.all]?.requestCount ?? 0) == 3
+                && (cliOnlySnap.totalsByPeriod[.all]?.requestCount ?? 0) == 1
+                && (gemOnlySnap.totalsByPeriod[.all]?.requestCount ?? 0) == 1
+                && (win5hSnap.totalsByPeriod[.all]?.requestCount ?? 0) == 2
+                && (winWkSnap.totalsByPeriod[.all]?.requestCount ?? 0) == 3
+                && estInsuffItem?.confidence == .insufficientSample && estInsuffItem?.projectedFullCostUSD == nil
+                && estRoughItem?.confidence == .roughEstimate && estRoughItem?.projectedFullCostUSD != nil
+                && estNormItem?.confidence == .normal && estNormItem?.projectedFullCostUSD != nil,
+            "TranscriptScanner v5 parses tool_calls, hourOfDay, Gemini CLI JSON, filters sources, slices 5h/weekly windows, and enforces QuotaValueEstimate confidence guards"
+        )
+
+        // 52. PrivacyMasker deterministic masking & notification subtitle masking
+        let maskedEmail = PrivacyMasker.maskEmail("alice.smith@gmail.com")
+        let maskedName = PrivacyMasker.maskName("Jane Doe")
+        let maskedProj1 = PrivacyMasker.maskProject("secret-repo")
+        let maskedProj2 = PrivacyMasker.maskProject("secret-repo")
+        let maskedSess = PrivacyMasker.maskSessionTitle("Fix Production Auth")
+        let maskedPath = PrivacyMasker.maskPath("/Users/alice/dev/secret-repo")
+        let maskedDiag = PrivacyMasker.maskDiagnosticText(
+            "User alice.smith@gmail.com opened /Users/alice/dev/repo",
+            email: "alice.smith@gmail.com",
+            homePath: "/Users/alice"
+        )
+        let maskedNotifSub = SystemNotificationService.resolvedHighContextSubtitle(title: "Fix Production Auth", privacyMaskEnabled: true)
+        check(
+            maskedEmail == "a***@g***.com"
+                && maskedName == "J*** D***"
+                && maskedProj1 == maskedProj2 && maskedProj1.hasPrefix("Project-") && !maskedProj1.contains("secret")
+                && maskedSess.hasPrefix("Session-") && !maskedSess.contains("Production")
+                && maskedNotifSub == maskedSess
+                && !maskedPath.contains("/Users/alice")
+                && !maskedDiag.contains("alice.smith@gmail.com")
+                && !maskedDiag.contains("/Users/alice"),
+            "PrivacyMasker deterministically masks emails, names, projects, paths, session titles, and diagnostic text"
+        )
+
+        // 53. StorageMaintenanceService allowlist scan, moveToTrash + restoreFromTrash, backup/restore, redacted diagnostics
+        let storageTmpRoot = FileManager.default.temporaryDirectory
+            .appendingPathComponent("pilot-storage-smoke-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: storageTmpRoot) }
+        let maintSupportRoot = storageTmpRoot.appendingPathComponent("support", isDirectory: true)
+        let maintAGSupport = storageTmpRoot.appendingPathComponent("ag-support", isDirectory: true)
+        let maintTrashDir = storageTmpRoot.appendingPathComponent("mock-trash", isDirectory: true)
+        let maintSupport = AppSupport(rootOverride: maintSupportRoot)
+        try? maintSupport.ensureRoot()
+        try? FileManager.default.createDirectory(at: maintSupport.updatesDirectory, withIntermediateDirectories: true)
+        try? FileManager.default.createDirectory(at: maintAGSupport.appendingPathComponent("Cache", isDirectory: true), withIntermediateDirectories: true)
+        try? FileManager.default.createDirectory(at: maintTrashDir, withIntermediateDirectories: true)
+
+        let updSampleURL = maintSupport.updatesDirectory.appendingPathComponent("old.dmg")
+        let agCacheFileURL = maintAGSupport.appendingPathComponent("Cache/entry.bin")
+        let protectedStateURL = maintAGSupport.appendingPathComponent("state.vscdb")
+        try? Data(repeating: 0x41, count: 128).write(to: updSampleURL)
+        try? Data(repeating: 0x42, count: 256).write(to: maintSupport.usageCacheURL)
+        try? Data(repeating: 0x43, count: 64).write(to: agCacheFileURL)
+        try? Data("db".utf8).write(to: protectedStateURL)
+
+        var maintCfg = ProxyConfig.defaultConfig
+        maintCfg.hookPort = 8899
+        maintCfg.socksUsername = "secretuser"
+        try? maintSupport.saveConfig(maintCfg)
+        try? Data("{\"pricing\":{}}".utf8).write(to: maintSupport.customPricingURL)
+
+        let scannedCandidates = StorageMaintenanceService.scanAllowlistedItems(
+            support: maintSupport,
+            antigravityAppSupportDirectory: maintAGSupport,
+            lang: .en
+        )
+        let scannedIDs = Set(scannedCandidates.map(\.id))
+        var trashMoveRestoreOK = false
+        var protectedBlockedOK = false
+        var backupRoundTripOK = false
+        var diagnosticsRedactedOK = false
+
+        do {
+            let forbiddenCandidate = StorageCleanupCandidate(
+                id: maintSupport.configURL.path,
+                kind: .pilotUsageCache,
+                title: "Config",
+                subtitle: "Forbidden",
+                url: maintSupport.configURL,
+                sizeBytes: 10
+            )
+            do {
+                _ = try StorageMaintenanceService.moveToTrash([forbiddenCandidate], support: maintSupport)
+            } catch StorageMaintenanceError.forbiddenCleanupTarget {
+                protectedBlockedOK = true
+            }
+
+            let cacheTargets = scannedCandidates.filter { $0.url == maintSupport.usageCacheURL || $0.kind == .antigravityElectronCache }
+            let createdEntries = try StorageMaintenanceService.moveToTrash(cacheTargets, support: maintSupport) { src in
+                let dst = maintTrashDir.appendingPathComponent("\(UUID().uuidString)-\(src.lastPathComponent)")
+                try FileManager.default.moveItem(at: src, to: dst)
+                return dst
+            }
+            let removedDuringTrash = !FileManager.default.fileExists(atPath: maintSupport.usageCacheURL.path)
+                && !FileManager.default.fileExists(atPath: agCacheFileURL.path)
+            let journalAfterTrash = StorageMaintenanceService.loadJournal(support: maintSupport)
+            for entry in createdEntries {
+                try StorageMaintenanceService.restoreFromTrash(entry, support: maintSupport)
+            }
+            let restoredBack = FileManager.default.fileExists(atPath: maintSupport.usageCacheURL.path)
+                && FileManager.default.fileExists(atPath: agCacheFileURL.path)
+            let journalAfterRestore = StorageMaintenanceService.loadJournal(support: maintSupport)
+            trashMoveRestoreOK = createdEntries.count == 2
+                && removedDuringTrash
+                && journalAfterTrash.count == 2
+                && restoredBack
+                && journalAfterRestore.isEmpty
+
+            let backupFileURL = storageTmpRoot.appendingPathComponent("backup.json")
+            try StorageMaintenanceService.exportConfigBackup(support: maintSupport, to: backupFileURL)
+            let backupRaw = (try? String(contentsOf: backupFileURL, encoding: .utf8)) ?? ""
+            let restoredSupportRoot = storageTmpRoot.appendingPathComponent("restored-support", isDirectory: true)
+            let restoredSupport = AppSupport(rootOverride: restoredSupportRoot)
+            try StorageMaintenanceService.importConfigBackup(from: backupFileURL, support: restoredSupport)
+            let reloadedRestoredCfg = try? restoredSupport.loadConfig()
+            backupRoundTripOK = reloadedRestoredCfg?.hookPort == 8899
+                && reloadedRestoredCfg?.socksUsername == "secretuser"
+                && !backupRaw.contains("password")
+                && FileManager.default.fileExists(atPath: restoredSupport.customPricingURL.path)
+
+            let diagFileURL = storageTmpRoot.appendingPathComponent("diag.json")
+            let rawHome = FileManager.default.homeDirectoryForCurrentUser.path
+            let sampleHealth = ProxyHealthReport(
+                tcpReachable: true,
+                socks5HandshakeOK: true,
+                envPortReachable: true,
+                internetReachable: true,
+                latencyMs: 12,
+                level: .healthy,
+                summaryTitle: "OK",
+                detailMessage: "Connected as alice@example.com from \(rawHome)/Projects",
+                checkedAt: Date()
+            )
+            try StorageMaintenanceService.exportRedactedDiagnostics(
+                support: maintSupport,
+                config: maintCfg,
+                health: sampleHealth,
+                privacyMasked: true,
+                to: diagFileURL
+            )
+            let diagRaw = (try? String(contentsOf: diagFileURL, encoding: .utf8)) ?? ""
+            diagnosticsRedactedOK = !diagRaw.isEmpty
+                && !diagRaw.contains("alice@example.com")
+                && (rawHome.isEmpty || !diagRaw.contains(rawHome))
+        } catch {
+            check(false, "StorageMaintenanceService threw unexpected error: \(error.localizedDescription)")
+        }
+
+        check(
+            scannedIDs.contains(maintSupport.updatesDirectory.standardizedFileURL.path)
+                && scannedIDs.contains(maintSupport.usageCacheURL.standardizedFileURL.path)
+                && !scannedIDs.contains(protectedStateURL.standardizedFileURL.path)
+                && protectedBlockedOK
+                && trashMoveRestoreOK
+                && backupRoundTripOK
+                && diagnosticsRedactedOK,
+            "StorageMaintenanceService scans allowlist only, blocks protected paths, round-trips trash/restore, config backup/restore, and redacted diagnostics"
+        )
+
+        // 54. ProactiveAlertEvaluator low-quota & high-context trigger/dedup/reset/cooldown + persistence
+        let alertT0 = Date(timeIntervalSince1970: 1_760_000_000)
+        let exclKey = QuotaPoolGroup.scopeKey(poolKey: "third-party-claude-gpt", windowKind: .weekly)
+        let poolLow = QuotaPoolGroup(
+            id: "p-gem",
+            title: "Gemini Models",
+            remainingFraction: 0.18,
+            resetTime: alertT0.addingTimeInterval(3600),
+            models: [],
+            buckets: [QuotaWindowBucket(id: "g5", windowKind: .fiveHour, displayName: "5h", remainingFraction: 0.18, resetTime: alertT0.addingTimeInterval(3600), resetTimeISO: nil, description: nil)]
+        )
+        let poolExcluded = QuotaPoolGroup(
+            id: "p-cld",
+            title: "Claude and GPT models",
+            remainingFraction: 0.10,
+            resetTime: alertT0.addingTimeInterval(3600),
+            models: [],
+            buckets: [QuotaWindowBucket(id: "cw", windowKind: .weekly, displayName: "Weekly", remainingFraction: 0.10, resetTime: alertT0.addingTimeInterval(3600), resetTimeISO: nil, description: nil)]
+        )
+        let poolMid = QuotaPoolGroup(
+            id: "p-gem",
+            title: "Gemini Models",
+            remainingFraction: 0.30,
+            resetTime: alertT0.addingTimeInterval(3600),
+            models: [],
+            buckets: [QuotaWindowBucket(id: "g5", windowKind: .fiveHour, displayName: "5h", remainingFraction: 0.30, resetTime: alertT0.addingTimeInterval(3600), resetTimeISO: nil, description: nil)]
+        )
+        let poolRecovered = QuotaPoolGroup(
+            id: "p-gem",
+            title: "Gemini Models",
+            remainingFraction: 0.36,
+            resetTime: alertT0.addingTimeInterval(3600),
+            models: [],
+            buckets: [QuotaWindowBucket(id: "g5", windowKind: .fiveHour, displayName: "5h", remainingFraction: 0.36, resetTime: alertT0.addingTimeInterval(3600), resetTimeISO: nil, description: nil)]
+        )
+        let lq1 = ProactiveAlertEvaluator.evaluateLowQuota(previous: [:], pools: [poolLow, poolExcluded], excludedKeys: [exclKey], now: alertT0)
+        let lq2 = ProactiveAlertEvaluator.evaluateLowQuota(previous: lq1.nextState, pools: [poolLow], excludedKeys: [exclKey], now: alertT0.addingTimeInterval(10))
+        let lq3 = ProactiveAlertEvaluator.evaluateLowQuota(previous: lq2.nextState, pools: [poolMid], excludedKeys: [exclKey], now: alertT0.addingTimeInterval(60))
+        let lq4 = ProactiveAlertEvaluator.evaluateLowQuota(previous: lq3.nextState, pools: [poolLow], excludedKeys: [exclKey], now: alertT0.addingTimeInterval(120))
+        let lq5 = ProactiveAlertEvaluator.evaluateLowQuota(previous: lq4.nextState, pools: [poolRecovered], excludedKeys: [exclKey], now: alertT0.addingTimeInterval(300))
+        let lq6 = ProactiveAlertEvaluator.evaluateLowQuota(previous: lq5.nextState, pools: [poolLow], excludedKeys: [exclKey], now: alertT0.addingTimeInterval(600))
+        let lq7 = ProactiveAlertEvaluator.evaluateLowQuota(previous: lq6.nextState, pools: [poolLow], excludedKeys: [exclKey], now: alertT0.addingTimeInterval(1860))
+
+        let ctx210k = SessionContextSnapshot(
+            cascadeId: "sess-hc-1",
+            title: "Long Session",
+            modelId: "gemini-4-neon",
+            modelDisplayName: "Gemini 4 Neon",
+            inputTokens: 210_000,
+            cacheReadTokens: 0,
+            outputTokens: 100,
+            thinkingOutputTokens: 0,
+            responseOutputTokens: 100,
+            contextLimitTokens: 1_000_000,
+            timeToFirstTokenSec: nil,
+            streamingDurationSec: nil,
+            updatedAt: alertT0
+        )
+        let ctx820k = SessionContextSnapshot(
+            cascadeId: "sess-hc-1",
+            title: "Long Session",
+            modelId: "gemini-4-neon",
+            modelDisplayName: "Gemini 4 Neon",
+            inputTokens: 820_000,
+            cacheReadTokens: 0,
+            outputTokens: 100,
+            thinkingOutputTokens: 0,
+            responseOutputTokens: 100,
+            contextLimitTokens: 1_000_000,
+            timeToFirstTokenSec: nil,
+            streamingDurationSec: nil,
+            updatedAt: alertT0
+        )
+        let ctx200kLimit = SessionContextSnapshot(
+            cascadeId: "sess-hc-2",
+            title: "200k Limit Session",
+            modelId: "claude-opus",
+            modelDisplayName: "Claude Opus",
+            inputTokens: 200_000,
+            cacheReadTokens: 0,
+            outputTokens: 100,
+            thinkingOutputTokens: 0,
+            responseOutputTokens: 100,
+            contextLimitTokens: 200_000,
+            timeToFirstTokenSec: nil,
+            streamingDurationSec: nil,
+            updatedAt: alertT0
+        )
+        let hc1 = ProactiveAlertEvaluator.evaluateHighContext(previous: [:], context: ctx210k, now: alertT0)
+        let hc2 = ProactiveAlertEvaluator.evaluateHighContext(previous: hc1.nextState, context: ctx210k, now: alertT0.addingTimeInterval(5))
+        let hc3 = ProactiveAlertEvaluator.evaluateHighContext(previous: hc2.nextState, context: ctx820k, now: alertT0.addingTimeInterval(30))
+        let hc4 = ProactiveAlertEvaluator.evaluateHighContext(previous: hc3.nextState, context: ctx820k, now: alertT0.addingTimeInterval(60))
+        let hc5 = ProactiveAlertEvaluator.evaluateHighContext(previous: hc4.nextState, context: ctx200kLimit, now: alertT0.addingTimeInterval(90))
+
+        let savedAlertState = ProactiveAlertState(lowQuotaBuckets: lq7.nextState, highContextAlerts: hc5.nextState)
+        ProactiveAlertEvaluator.saveState(savedAlertState, to: maintSupport.proactiveAlertStateURL)
+        let reloadedAlertState = ProactiveAlertEvaluator.loadState(from: maintSupport.proactiveAlertStateURL)
+
+        check(
+            lq1.events.count == 1 && lq1.events[0].poolKey == "gemini" && lq1.events[0].remainingPercent == 18
+                && lq2.events.isEmpty
+                && lq4.events.isEmpty
+                && lq6.events.isEmpty
+                && lq7.events.count == 1
+                && hc1.events.map(\.kind) == [.crossed200k]
+                && hc2.events.isEmpty
+                && hc3.events.map(\.kind) == [.percent80]
+                && hc4.events.isEmpty
+                && hc5.events.map(\.kind) == [.percent80]
+                && reloadedAlertState == savedAlertState,
+            "ProactiveAlertEvaluator enforces low-quota hysteresis/cooldown/excludedKeys, high-context 80%/200K dedup, and state persistence"
+        )
+
+        // 55. ProxyConfig v0.2.2 decoding, ProxyProfile switching, redactedHookProxyURL, cliProxyExportCommand
+        let v022JSON = Data("{\"host\":\"127.0.0.1\",\"hookPort\":7890,\"envScheme\":\"http\",\"envPort\":7890}".utf8)
+        let decodedV022 = try? JSONDecoder().decode(ProxyConfig.self, from: v022JSON)
+        var profCfg = ProxyConfig.defaultConfig
+        profCfg.profiles.append(
+            ProxyProfile(
+                id: "work",
+                name: "Work Proxy",
+                host: "10.0.0.2",
+                hookPort: 1080,
+                envScheme: "socks5",
+                envPort: 1080,
+                noProxy: "localhost,10.0.0.0/8",
+                socksUsername: "alice"
+            )
+        )
+        profCfg.selectProfile(id: "work")
+        let cliSnippet = profCfg.cliProxyExportCommand()
+        let redactedURL = profCfg.redactedHookProxyURL
+        check(
+            decodedV022?.privacyMaskEnabled == false
+                && decodedV022?.notifyOnLowQuota == true
+                && decodedV022?.notifyOnHighContext == true
+                && decodedV022?.proxyMode == .manual
+                && decodedV022?.profiles.count == 1
+                && decodedV022?.activeProfileId == "default"
+                && profCfg.host == "10.0.0.2"
+                && profCfg.hookPort == 1080
+                && profCfg.envScheme == "socks5"
+                && profCfg.socksUsername == "alice"
+                && redactedURL == "socks5://alice:***@10.0.0.2:1080"
+                && cliSnippet.contains("ALL_PROXY='socks5://alice:<PASSWORD>@10.0.0.2:1080'")
+                && !cliSnippet.contains("super-secret"),
+            "ProxyConfig decodes v0.2.2 JSON safely, switches ProxyProfile, redacts hook URL, and builds safe cliProxyExportCommand"
+        )
+
+        // 56. SystemProxyReader.detectShellProxyConflicts on temp ~/.zshrc fixture
+        let shellHomeDir = storageTmpRoot.appendingPathComponent("shell-home", isDirectory: true)
+        try? FileManager.default.createDirectory(at: shellHomeDir, withIntermediateDirectories: true)
+        let zshrcURL = shellHomeDir.appendingPathComponent(".zshrc")
+        let zshrcFixture = """
+        # export ALL_PROXY=socks5://127.0.0.1:9999
+        export PATH="/opt/homebrew/bin:$PATH"
+        export HTTP_PROXY=http://127.0.0.1:7890 # inline comment
+        https_proxy="http://127.0.0.1:7891"
+        """
+        try? Data(zshrcFixture.utf8).write(to: zshrcURL)
+        let conflicts = SystemProxyReader.detectShellProxyConflicts(homeDir: shellHomeDir)
+        check(
+            conflicts.count == 2
+                && conflicts[0].filePath == zshrcURL.path
+                && conflicts[0].lineNumber == 3
+                && conflicts[0].variableName == "HTTP_PROXY"
+                && conflicts[0].rawValue == "http://127.0.0.1:7890"
+                && conflicts[1].lineNumber == 4
+                && conflicts[1].variableName == "https_proxy",
+            "SystemProxyReader.detectShellProxyConflicts detects active shell proxy exports and skips comments"
+        )
 
         exit(tracker.hasFailed ? 1 : 0)
     }

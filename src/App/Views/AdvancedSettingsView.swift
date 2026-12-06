@@ -1,5 +1,6 @@
 import AppKit
 import SwiftUI
+import UniformTypeIdentifiers
 import UserNotifications
 
 struct AdvancedSettingsView: View {
@@ -17,6 +18,9 @@ struct AdvancedSettingsView: View {
     @State private var isNotificationPermissionDenied = false
     @State private var showSigningTipPopover = false
     @State private var isHoveringSigningTip = false
+    @State private var showStorageCleanupSheet = false
+    @State private var reclaimableBytes: Int64?
+    @State private var isScanningReclaimable = false
 
     var body: some View {
         ScrollView {
@@ -69,14 +73,34 @@ struct AdvancedSettingsView: View {
         .onChange(of: appModel.config.notifyOnQuotaRecovered) { _ in
             appModel.savePreferencesOnly()
         }
+        .onChange(of: appModel.config.notifyOnLowQuota) { _ in
+            appModel.savePreferencesOnly()
+        }
+        .onChange(of: appModel.config.notifyOnHighContext) { _ in
+            appModel.savePreferencesOnly()
+        }
         .onChange(of: appModel.config.notifyOnlyWhenBackground) { _ in
             appModel.savePreferencesOnly()
         }
         .onAppear {
             consumeExpandMaintenanceRequestIfNeeded()
+            if isMaintenanceExpanded {
+                refreshReclaimableSize()
+            }
         }
         .onChange(of: appModel.requestedExpandMaintenanceCard) { _ in
             consumeExpandMaintenanceRequestIfNeeded()
+        }
+        .onChange(of: isMaintenanceExpanded) { expanded in
+            if expanded {
+                refreshReclaimableSize()
+            }
+        }
+        .sheet(isPresented: $showStorageCleanupSheet) {
+            StorageCleanupSheetView(support: appModel.support) {
+                refreshReclaimableSize()
+            }
+            .environment(\.appLanguage, lang)
         }
     }
 
@@ -615,13 +639,17 @@ struct AdvancedSettingsView: View {
             appModel.config.preventSleepWhileRunning,
             appModel.config.notifyOnTaskComplete,
             appModel.config.notifyOnApprovalNeeded,
-            appModel.config.notifyOnQuotaRecovered
+            appModel.config.notifyOnQuotaRecovered,
+            appModel.config.notifyOnLowQuota,
+            appModel.config.notifyOnHighContext
         ].filter { $0 }.count
     }
 
     private var guardianAndNotificationsCard: some View {
         let hasHooks = McpPluginInstaller(support: appModel.support).hasHooksInstalled
-        let showBackgroundOption = appModel.config.notifyOnTaskComplete || appModel.config.notifyOnApprovalNeeded
+        let showBackgroundOption = appModel.config.notifyOnTaskComplete
+            || appModel.config.notifyOnApprovalNeeded
+            || appModel.config.notifyOnHighContext
         return PilotCard(padding: 10) {
             VStack(alignment: .leading, spacing: 8) {
                 Button {
@@ -683,7 +711,7 @@ struct AdvancedSettingsView: View {
                         )
 
                         PilotStatusPill(
-                            text: "\(enabledGuardianFeatureCount)/4",
+                            text: "\(enabledGuardianFeatureCount)/6",
                             color: enabledGuardianFeatureCount > 0 ? .green : .secondary,
                             showDot: false
                         )
@@ -748,6 +776,30 @@ struct AdvancedSettingsView: View {
                     )
                     .font(.callout)
 
+                    Toggle(
+                        L10n.t(
+                            zhHans: "共享配额池跌破低水位时预警（≤20%）",
+                            zhHant: "共享配額池跌破低水位時預警（≤20%）",
+                            en: "Warn when shared quota pool drops low (≤20%)",
+                            ru: "Предупреждать при снижении квоты пула (≤20%)",
+                            lang
+                        ),
+                        isOn: $appModel.config.notifyOnLowQuota
+                    )
+                    .font(.callout)
+
+                    Toggle(
+                        L10n.t(
+                            zhHans: "会话上下文接近上限时预警（≥80% 或跨过 200K）",
+                            zhHant: "工作階段上下文接近上限時預警（≥80% 或跨過 200K）",
+                            en: "Warn when session context nears limit (≥80% or crosses 200K)",
+                            ru: "Предупреждать при заполнении контекста (≥80% или >200K)",
+                            lang
+                        ),
+                        isOn: $appModel.config.notifyOnHighContext
+                    )
+                    .font(.callout)
+
                     if showBackgroundOption || isNotificationPermissionDenied {
                         Divider()
 
@@ -755,10 +807,10 @@ struct AdvancedSettingsView: View {
                             if showBackgroundOption {
                                 Toggle(
                                     L10n.t(
-                                        zhHans: "仅当 Antigravity 不在前台时弹出任务/审批通知",
-                                        zhHant: "僅當 Antigravity 不在前台時彈出任務/審批通知",
-                                        en: "Only notify for tasks/approvals when Antigravity is in background",
-                                        ru: "Уведомлять о задачах только когда Antigravity в фоне",
+                                        zhHans: "仅当 Antigravity 不在前台时弹出任务/审批/上下文预警",
+                                        zhHant: "僅當 Antigravity 不在前台時彈出任務/審批/上下文預警",
+                                        en: "Only notify for tasks/approvals/context alerts when Antigravity is in background",
+                                        ru: "Уведомлять о задачах и контексте только когда Antigravity в фоне",
                                         lang
                                     ),
                                     isOn: $appModel.config.notifyOnlyWhenBackground
@@ -924,7 +976,7 @@ struct AdvancedSettingsView: View {
 
                     PilotRecessedBox(padding: 7) {
                         VStack(alignment: .leading, spacing: 2.5) {
-                            Text("dylib Hook: \(appModel.config.hookProxyURL)")
+                            Text("dylib Hook: \(appModel.config.redactedHookProxyURL)")
                                 .font(.system(.caption, design: .monospaced))
                             Text("Env / Chromium: \(appModel.config.envProxyURL)")
                                 .font(.system(.caption, design: .monospaced))
@@ -971,6 +1023,197 @@ struct AdvancedSettingsView: View {
                         .tint(.orange)
                         .controlSize(.small)
                     }
+
+                    HStack(spacing: 8) {
+                        Button {
+                            showStorageCleanupSheet = true
+                        } label: {
+                            HStack(spacing: 5) {
+                                Label(
+                                    L10n.t(
+                                        zhHans: "存储清理…",
+                                        zhHant: "儲存清理…",
+                                        en: "Storage Cleanup…",
+                                        ru: "Очистка кэша…",
+                                        lang
+                                    ),
+                                    systemImage: "trash"
+                                )
+                                if let bytes = reclaimableBytes, bytes > 0 {
+                                    Text(ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file))
+                                        .font(.caption2.weight(.semibold))
+                                        .monospacedDigit()
+                                        .foregroundStyle(.orange)
+                                } else if isScanningReclaimable {
+                                    ProgressView()
+                                        .controlSize(.mini)
+                                }
+                            }
+                        }
+                        .controlSize(.small)
+
+                        Menu {
+                            Button(L10n.t(
+                                zhHans: "导出配置备份…",
+                                zhHant: "匯出設定備份…",
+                                en: "Export Config Backup…",
+                                ru: "Экспорт резервной копии…",
+                                lang
+                            )) {
+                                exportConfigBackup()
+                            }
+
+                            Button(L10n.t(
+                                zhHans: "导入配置备份…",
+                                zhHant: "匯入設定備份…",
+                                en: "Import Config Backup…",
+                                ru: "Импорт резервной копии…",
+                                lang
+                            )) {
+                                importConfigBackup()
+                            }
+                        } label: {
+                            Label(
+                                L10n.t(
+                                    zhHans: "备份/恢复配置",
+                                    zhHant: "備份/恢復設定",
+                                    en: "Backup / Restore",
+                                    ru: "Резервная копия",
+                                    lang
+                                ),
+                                systemImage: "externaldrive.badge.timemachine"
+                            )
+                        }
+                        .controlSize(.small)
+
+                        Spacer()
+
+                        Button {
+                            exportRedactedDiagnostics()
+                        } label: {
+                            Label(
+                                L10n.t(
+                                    zhHans: "导出脱敏诊断包…",
+                                    zhHant: "匯出脫敏診斷包…",
+                                    en: "Export Redacted Diagnostics…",
+                                    ru: "Экспорт диагностики…",
+                                    lang
+                                ),
+                                systemImage: "doc.text.magnifyingglass"
+                            )
+                        }
+                        .controlSize(.small)
+                    }
+                }
+            }
+        }
+    }
+
+    private func refreshReclaimableSize() {
+        guard !isScanningReclaimable else { return }
+        isScanningReclaimable = true
+        let support = appModel.support
+        let currentLang = lang
+        Task.detached(priority: .utility) {
+            let items = StorageMaintenanceService.scanAllowlistedItems(support: support, lang: currentLang)
+            let total = items.reduce(Int64(0)) { $0 + $1.sizeBytes }
+            await MainActor.run {
+                self.reclaimableBytes = total
+                self.isScanningReclaimable = false
+            }
+        }
+    }
+
+    private static func exportTimestampString() -> String {
+        let df = DateFormatter()
+        df.calendar = Calendar(identifier: .gregorian)
+        df.locale = Locale(identifier: "en_US_POSIX")
+        df.dateFormat = "yyyyMMdd-HHmmss"
+        return df.string(from: Date())
+    }
+
+    private func exportConfigBackup() {
+        let panel = NSSavePanel()
+        panel.allowedContentTypes = [.json]
+        panel.canCreateDirectories = true
+        panel.nameFieldStringValue = "antigravity-pilot-backup-\(Self.exportTimestampString()).json"
+        let currentSupport = appModel.support
+        let currentLang = lang
+        panel.begin { response in
+            guard response == .OK, let url = panel.url else { return }
+            Task { @MainActor in
+                do {
+                    try StorageMaintenanceService.exportConfigBackup(support: currentSupport, to: url)
+                    appModel.showSuccessFeedback(L10n.t(
+                        zhHans: "配置备份已导出：\(url.lastPathComponent)",
+                        zhHant: "設定備份已匯出：\(url.lastPathComponent)",
+                        en: "Config backup exported: \(url.lastPathComponent)",
+                        ru: "Резервная копия сохранена: \(url.lastPathComponent)",
+                        currentLang
+                    ))
+                } catch {
+                    appModel.showErrorFeedback(error.localizedDescription)
+                }
+            }
+        }
+    }
+
+    private func importConfigBackup() {
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = [.json]
+        panel.allowsMultipleSelection = false
+        panel.canChooseDirectories = false
+        let currentSupport = appModel.support
+        let currentLang = lang
+        panel.begin { response in
+            guard response == .OK, let url = panel.url else { return }
+            Task { @MainActor in
+                do {
+                    try StorageMaintenanceService.importConfigBackup(from: url, support: currentSupport)
+                    appModel.load()
+                    appModel.showSuccessFeedback(L10n.t(
+                        zhHans: "配置备份已导入并重新加载",
+                        zhHant: "設定備份已匯入並重新載入",
+                        en: "Config backup imported and reloaded",
+                        ru: "Резервная копия импортирована и применена",
+                        currentLang
+                    ))
+                } catch {
+                    appModel.showErrorFeedback(error.localizedDescription)
+                }
+            }
+        }
+    }
+
+    private func exportRedactedDiagnostics() {
+        let panel = NSSavePanel()
+        panel.allowedContentTypes = [.json]
+        panel.canCreateDirectories = true
+        panel.nameFieldStringValue = "antigravity-pilot-diagnostics-\(Self.exportTimestampString()).json"
+        let currentSupport = appModel.support
+        let currentConfig = appModel.config
+        let currentHealth = appModel.healthReport
+        let currentLang = lang
+        panel.begin { response in
+            guard response == .OK, let url = panel.url else { return }
+            Task { @MainActor in
+                do {
+                    try StorageMaintenanceService.exportRedactedDiagnostics(
+                        support: currentSupport,
+                        config: currentConfig,
+                        health: currentHealth,
+                        privacyMasked: currentConfig.privacyMaskEnabled,
+                        to: url
+                    )
+                    appModel.showSuccessFeedback(L10n.t(
+                        zhHans: "脱敏诊断包已导出：\(url.lastPathComponent)",
+                        zhHant: "脫敏診斷包已匯出：\(url.lastPathComponent)",
+                        en: "Redacted diagnostics exported: \(url.lastPathComponent)",
+                        ru: "Диагностика сохранена: \(url.lastPathComponent)",
+                        currentLang
+                    ))
+                } catch {
+                    appModel.showErrorFeedback(error.localizedDescription)
                 }
             }
         }

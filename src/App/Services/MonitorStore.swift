@@ -92,6 +92,167 @@ enum QuotaRecoveryEvaluator {
     }
 }
 
+struct ProactiveLowQuotaBucketState: Codable, Equatable {
+    var armed: Bool
+    var lastNotifiedEpoch: Double?
+}
+
+struct LowQuotaAlertEvent: Equatable {
+    let poolKey: String
+    let poolTitle: String
+    let windowKind: QuotaWindowKind
+    let remainingPercent: Int
+    let resetTime: Date?
+}
+
+enum HighContextAlertKind: String, Codable, Equatable {
+    case percent80 = "80pct"
+    case crossed200k = "200k"
+}
+
+struct HighContextAlertEvent: Equatable {
+    let cascadeId: String
+    let title: String
+    let kind: HighContextAlertKind
+    let activeContextTokens: Int
+    let contextLimitTokens: Int
+    let usagePercent: Int
+}
+
+struct ProactiveAlertState: Codable, Equatable {
+    var lowQuotaBuckets: [String: ProactiveLowQuotaBucketState] = [:]
+    var highContextAlerts: [String: Double] = [:]
+}
+
+enum ProactiveAlertEvaluator {
+    static func evaluateLowQuota(
+        previous: [String: ProactiveLowQuotaBucketState],
+        pools: [QuotaPoolGroup],
+        excludedKeys: Set<String> = [],
+        now: Date = Date(),
+        lowThreshold: Double = 0.20,
+        recoverResetThreshold: Double = 0.35,
+        cooldownSec: TimeInterval = 1800
+    ) -> (nextState: [String: ProactiveLowQuotaBucketState], events: [LowQuotaAlertEvent]) {
+        var next = previous
+        var events: [LowQuotaAlertEvent] = []
+        let nowEpoch = now.timeIntervalSince1970
+
+        for pool in pools {
+            let poolKey = pool.stablePoolKey
+            let items: [(stateKey: String, scopeKeys: [String], kind: QuotaWindowKind, frac: Double, resetTime: Date?)]
+            if pool.buckets.isEmpty {
+                let displayKind = pool.tightestWindowKind
+                let unknownScope = QuotaPoolGroup.scopeKey(poolKey: poolKey, windowKind: .unknown)
+                let displayScope = QuotaPoolGroup.scopeKey(poolKey: poolKey, windowKind: displayKind)
+                items = [(unknownScope, [unknownScope, displayScope], displayKind, pool.remainingFraction, pool.resetTime)]
+            } else {
+                items = pool.buckets.map { b in
+                    let scopeKey = QuotaPoolGroup.scopeKey(poolKey: poolKey, windowKind: b.windowKind)
+                    return (scopeKey, [scopeKey], b.windowKind, b.remainingFraction, b.resetTime ?? pool.resetTime)
+                }
+            }
+
+            for item in items {
+                if item.scopeKeys.contains(where: { excludedKeys.contains($0) }) {
+                    continue
+                }
+
+                let frac = min(max(item.frac, 0), 1)
+                var state = next[item.stateKey] ?? ProactiveLowQuotaBucketState(armed: true, lastNotifiedEpoch: nil)
+
+                if frac >= recoverResetThreshold {
+                    state.armed = true
+                } else if frac <= lowThreshold, state.armed {
+                    let cooldownOK = state.lastNotifiedEpoch.map { (nowEpoch - $0) >= cooldownSec } ?? true
+                    if cooldownOK {
+                        let pct = Int((frac * 100).rounded())
+                        events.append(LowQuotaAlertEvent(
+                            poolKey: poolKey,
+                            poolTitle: pool.title,
+                            windowKind: item.kind,
+                            remainingPercent: pct,
+                            resetTime: item.resetTime
+                        ))
+                        state.armed = false
+                        state.lastNotifiedEpoch = nowEpoch
+                    }
+                }
+                next[item.stateKey] = state
+            }
+        }
+
+        return (next, events)
+    }
+
+    static func evaluateHighContext(
+        previous: [String: Double],
+        context: SessionContextSnapshot?,
+        now: Date = Date()
+    ) -> (nextState: [String: Double], events: [HighContextAlertEvent]) {
+        let nowEpoch = now.timeIntervalSince1970
+        let retentionSec: TimeInterval = 30 * 86400
+        var next = previous.filter { (nowEpoch - $0.value) <= retentionSec }
+        var events: [HighContextAlertEvent] = []
+
+        guard let context else {
+            return (next, events)
+        }
+
+        let cid = context.cascadeId.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !cid.isEmpty else {
+            return (next, events)
+        }
+
+        let activeTokens = context.activeContextTokens
+        let limitTokens = context.contextLimitTokens
+        let usagePct = Int((context.usageFraction * 100).rounded())
+
+        let key80 = "\(cid)|\(HighContextAlertKind.percent80.rawValue)"
+        if limitTokens > 0 && context.usageFraction >= 0.80 && next[key80] == nil {
+            events.append(HighContextAlertEvent(
+                cascadeId: context.cascadeId,
+                title: context.title,
+                kind: .percent80,
+                activeContextTokens: activeTokens,
+                contextLimitTokens: limitTokens,
+                usagePercent: usagePct
+            ))
+            next[key80] = nowEpoch
+        }
+
+        let key200k = "\(cid)|\(HighContextAlertKind.crossed200k.rawValue)"
+        if limitTokens > 200_000 && activeTokens >= 200_000 && next[key200k] == nil {
+            events.append(HighContextAlertEvent(
+                cascadeId: context.cascadeId,
+                title: context.title,
+                kind: .crossed200k,
+                activeContextTokens: activeTokens,
+                contextLimitTokens: limitTokens,
+                usagePercent: usagePct
+            ))
+            next[key200k] = nowEpoch
+        }
+
+        return (next, events)
+    }
+
+    static func loadState(from url: URL) -> ProactiveAlertState {
+        guard let data = try? Data(contentsOf: url),
+              let decoded = try? JSONDecoder().decode(ProactiveAlertState.self, from: data) else {
+            return ProactiveAlertState()
+        }
+        return decoded
+    }
+
+    static func saveState(_ state: ProactiveAlertState, to url: URL) {
+        try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        if let data = try? JSONEncoder().encode(state) {
+            try? data.write(to: url, options: .atomic)
+        }
+    }
+}
+
 @MainActor
 final class MonitorStore: ObservableObject {
     @Published var liveHub: DaemonHubInfo?
@@ -125,8 +286,12 @@ final class MonitorStore: ObservableObject {
     private var previousSessionStatuses: [String: String] = [:]
     private var hasSeededSessionStatuses = false
     private var quotaRecoveryState: [String: QuotaRecoveryBucketState] = [:]
+    private var proactiveAlertState: ProactiveAlertState = ProactiveAlertState()
 
     var onQuotaRecovered: ((QuotaRecoveryEvent) -> Void)?
+    var onLowQuotaAlert: ((LowQuotaAlertEvent) -> Void)?
+    var onHighContextAlert: ((HighContextAlertEvent) -> Void)?
+    var excludedQuotaKeysProvider: (() -> Set<String>)?
     var onSessionCompletedFallback: ((SessionSummary) -> Void)?
     var onSessionApprovalFallback: ((SessionSummary) -> Void)?
 
@@ -135,6 +300,7 @@ final class MonitorStore: ObservableObject {
         self.lastKnownTier = StoredSubscriptionTier.load(from: support.lastKnownTierURL)
         self.lastKnownQuotaPools = StoredQuotaPoolDescriptor.load(from: support.lastKnownQuotaPoolsURL)
         self.quotaRecoveryState = QuotaRecoveryEvaluator.loadState(from: support.quotaNotificationStateURL)
+        self.proactiveAlertState = ProactiveAlertEvaluator.loadState(from: support.proactiveAlertStateURL)
     }
 
     deinit {
@@ -298,7 +464,12 @@ final class MonitorStore: ObservableObject {
                 self.activeContext = contextSnap
                 self.lastLiveError = nil
                 self.lastUpdatedAt = Date()
-                self.evaluateMonitorNotifications(sessions: sessionList, pools: pools, supportCopy: supportCopy)
+                self.evaluateMonitorNotifications(
+                    sessions: sessionList,
+                    pools: pools,
+                    activeContext: contextSnap,
+                    supportCopy: supportCopy
+                )
                 self.rescheduleTimer()
 
                 if !catalog.isEmpty && !self.didInitialModelCatalogSync {
@@ -711,6 +882,7 @@ final class MonitorStore: ObservableObject {
     private func evaluateMonitorNotifications(
         sessions: [SessionSummary],
         pools: [QuotaPoolGroup],
+        activeContext: SessionContextSnapshot?,
         supportCopy: AppSupport
     ) {
         let (nextQuotaState, quotaEvents) = QuotaRecoveryEvaluator.evaluate(
@@ -725,6 +897,33 @@ final class MonitorStore: ObservableObject {
         }
         for event in quotaEvents {
             onQuotaRecovered?(event)
+        }
+
+        let excludedKeys = excludedQuotaKeysProvider?() ?? []
+        let (nextLowQuotaState, lowQuotaEvents) = ProactiveAlertEvaluator.evaluateLowQuota(
+            previous: proactiveAlertState.lowQuotaBuckets,
+            pools: pools,
+            excludedKeys: excludedKeys
+        )
+        let (nextHighContextState, highContextEvents) = ProactiveAlertEvaluator.evaluateHighContext(
+            previous: proactiveAlertState.highContextAlerts,
+            context: activeContext
+        )
+        let nextProactiveState = ProactiveAlertState(
+            lowQuotaBuckets: nextLowQuotaState,
+            highContextAlerts: nextHighContextState
+        )
+        if nextProactiveState != proactiveAlertState {
+            proactiveAlertState = nextProactiveState
+            Task.detached(priority: .utility) {
+                ProactiveAlertEvaluator.saveState(nextProactiveState, to: supportCopy.proactiveAlertStateURL)
+            }
+        }
+        for event in lowQuotaEvents {
+            onLowQuotaAlert?(event)
+        }
+        for event in highContextEvents {
+            onHighContextAlert?(event)
         }
 
         var nextStatuses: [String: String] = [:]

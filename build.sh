@@ -350,7 +350,7 @@ if command -v "$SWIFTC" >/dev/null 2>&1; then
 
   SWIFT_BINS=()
   for arch in "${ARCH_LIST[@]}"; do
-    build_swift_arch "AntigravityProxyBuilder" "$arch" -parse-as-library -framework IOKit -- "${SWIFT_SOURCES[@]}"
+    build_swift_arch "AntigravityProxyBuilder" "$arch" -parse-as-library -framework IOKit -framework SystemConfiguration -framework Security -- "${SWIFT_SOURCES[@]}"
     SWIFT_BINS+=("$SWIFT_CACHE_DIR/AntigravityProxyBuilder/${arch}/AntigravityProxyBuilder")
   done
 
