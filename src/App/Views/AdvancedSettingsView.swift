@@ -15,6 +15,8 @@ struct AdvancedSettingsView: View {
     @State private var isBehaviorExpanded = false
     @State private var isQuotaScopeExpanded = false
     @State private var isNotificationPermissionDenied = false
+    @State private var showSigningTipPopover = false
+    @State private var isHoveringSigningTip = false
 
     var body: some View {
         ScrollView {
@@ -69,6 +71,21 @@ struct AdvancedSettingsView: View {
         }
         .onChange(of: appModel.config.notifyOnlyWhenBackground) { _ in
             appModel.savePreferencesOnly()
+        }
+        .onAppear {
+            consumeExpandMaintenanceRequestIfNeeded()
+        }
+        .onChange(of: appModel.requestedExpandMaintenanceCard) { _ in
+            consumeExpandMaintenanceRequestIfNeeded()
+        }
+    }
+
+    private func consumeExpandMaintenanceRequestIfNeeded() {
+        if appModel.requestedExpandMaintenanceCard {
+            withAnimation(.easeInOut(duration: 0.18)) {
+                isMaintenanceExpanded = true
+            }
+            appModel.requestedExpandMaintenanceCard = false
         }
     }
 
@@ -875,6 +892,16 @@ struct AdvancedSettingsView: View {
 
                         Spacer(minLength: 8)
 
+                        if isPersistentSigningActive {
+                            PilotStatusPill(
+                                text: needsRebuildForSigning
+                                    ? L10n.t(zhHans: "固定签名 · 待重建", zhHant: "固定簽章 · 待重建", en: "Persistent · Rebuild", ru: "Подпись · Пересборка", lang)
+                                    : L10n.t(zhHans: "固定签名", zhHant: "固定簽章", en: "Persistent Sign", ru: "Пост. подпись", lang),
+                                color: needsRebuildForSigning ? .orange : .green,
+                                showDot: false
+                            )
+                        }
+
                         Text("socks5 :\(appModel.config.hookPort)")
                             .font(.system(.caption, design: .monospaced))
                             .foregroundStyle(.secondary)
@@ -891,6 +918,10 @@ struct AdvancedSettingsView: View {
                 if isMaintenanceExpanded {
                     Divider()
 
+                    persistentSigningSection
+
+                    Divider()
+
                     PilotRecessedBox(padding: 7) {
                         VStack(alignment: .leading, spacing: 2.5) {
                             Text("dylib Hook: \(appModel.config.hookProxyURL)")
@@ -905,12 +936,26 @@ struct AdvancedSettingsView: View {
                         }
                     }
 
-                    HStack {
+                    HStack(spacing: 8) {
                         Button(L10n.t("打开配置目录", "Open Config Folder", lang)) {
                             try? appModel.support.ensureRoot()
                             NSWorkspace.shared.open(appModel.support.root)
                         }
                         .controlSize(.small)
+
+                        if appModel.localSigningStatus.hasKeychainFiles {
+                            Button(L10n.t(
+                                zhHans: "移除本地证书",
+                                zhHant: "移除本機憑證",
+                                en: "Remove Local Cert",
+                                ru: "Удалить серт.",
+                                lang
+                            )) {
+                                appModel.removeLocalSigningIdentity()
+                            }
+                            .controlSize(.small)
+                            .disabled(appModel.isConfiguringSigning)
+                        }
 
                         Spacer()
 
@@ -928,6 +973,253 @@ struct AdvancedSettingsView: View {
                     }
                 }
             }
+        }
+    }
+
+    private var isPersistentSigningActive: Bool {
+        appModel.config.signingMode == .localSelfSigned && appModel.localSigningStatus.isReady
+    }
+
+    private var needsRebuildForSigning: Bool {
+        isPersistentSigningActive
+            && FileManager.default.fileExists(atPath: appModel.support.runtimeApp.path)
+            && (appModel.runtimeBundleIsAdHoc || appModel.hotUpdateStatus == .signingIdentityChanged)
+    }
+
+    private var persistentSigningSection: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 6) {
+                Toggle(
+                    L10n.t(
+                        zhHans: "启用本地持久化签名（免重建后重复文件授权）",
+                        zhHant: "啟用本機持久化簽章（免重建後重複檔案授權）",
+                        en: "Enable persistent local signing (keep folder access on rebuild)",
+                        ru: "Постоянная локальная подпись (сохранять доступ к папкам)",
+                        lang
+                    ),
+                    isOn: Binding(
+                        get: { isPersistentSigningActive },
+                        set: { appModel.setPersistentSigningEnabled($0) }
+                    )
+                )
+                .font(.callout)
+                .disabled(appModel.isConfiguringSigning)
+
+                Button {
+                    showSigningTipPopover.toggle()
+                } label: {
+                    Image(systemName: "info.circle")
+                        .font(.system(size: 12.5, weight: .medium))
+                        .foregroundStyle(
+                            showSigningTipPopover
+                                ? Color.accentColor
+                                : (isHoveringSigningTip ? .primary : .secondary)
+                        )
+                        .frame(width: 20, height: 20)
+                        .contentShape(Circle())
+                }
+                .buttonStyle(.plain)
+                .onHover { hovering in
+                    isHoveringSigningTip = hovering
+                }
+                .help(L10n.t(
+                    zhHans: "查看开启需要提供什么信息及优点",
+                    zhHant: "查看開啟需要提供什麼資訊及優點",
+                    en: "See what authorization is required and its benefits",
+                    ru: "Узнать, что требуется и какие преимущества",
+                    lang
+                ))
+                .popover(isPresented: $showSigningTipPopover, arrowEdge: .bottom) {
+                    PersistentSigningTipPopover()
+                }
+
+                if appModel.isConfiguringSigning {
+                    ProgressView()
+                        .controlSize(.mini)
+                }
+
+                Spacer(minLength: 8)
+
+                PilotStatusPill(
+                    text: signingStatusPillText,
+                    color: isPersistentSigningActive ? (needsRebuildForSigning ? .orange : .green) : .secondary,
+                    showDot: false
+                )
+            }
+
+            Text(signingSubtitleText)
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    private var signingStatusPillText: String {
+        if isPersistentSigningActive {
+            return needsRebuildForSigning
+                ? L10n.t(zhHans: "待重建生效", zhHant: "待重建生效", en: "Rebuild to Apply", ru: "Нужна пересборка", lang)
+                : L10n.t(zhHans: "已生效", zhHant: "已生效", en: "Active", ru: "Активна", lang)
+        }
+        return L10n.t(zhHans: "临时签名", zhHant: "臨時簽章", en: "Ad-hoc", ru: "Временная", lang)
+    }
+
+    private var signingSubtitleText: String {
+        switch appModel.localSigningStatus {
+        case .ready(let sha1, let cn, let expiresAt):
+            let shortSHA = String(sha1.prefix(8))
+            let yearText: String = {
+                guard let expiresAt else { return "" }
+                let fmt = DateFormatter()
+                fmt.dateFormat = "yyyy-MM-dd"
+                return " · \(fmt.string(from: expiresAt))"
+            }()
+            if isPersistentSigningActive {
+                if needsRebuildForSigning {
+                    return L10n.t(
+                        zhHans: "证书 \(cn) (\(shortSHA)\(yearText)) 已就绪；请点击下方「强制完整重建副本」或概览主按钮应用到当前副本。",
+                        zhHant: "憑證 \(cn) (\(shortSHA)\(yearText)) 已就緒；請點擊下方「強制完整重建副本」或概覽主按鈕套用到目前副本。",
+                        en: "Certificate \(cn) (\(shortSHA)\(yearText)) is ready; rebuild the runtime copy once to apply.",
+                        ru: "Сертификат \(cn) (\(shortSHA)\(yearText)) готов; пересоберите копию один раз для применения.",
+                        lang
+                    )
+                }
+                return L10n.t(
+                    zhHans: "当前副本已使用本地证书 \(cn) (\(shortSHA)\(yearText)) 签名，后续重建将保留文件访问权限。",
+                    zhHant: "目前副本已使用本機憑證 \(cn) (\(shortSHA)\(yearText)) 簽署，後續重建將保留檔案存取權限。",
+                    en: "Signed with \(cn) (\(shortSHA)\(yearText)); future rebuilds preserve file access permissions.",
+                    ru: "Подписано \(cn) (\(shortSHA)\(yearText)); пересборки сохраняют доступ к файлам.",
+                    lang
+                )
+            }
+            return L10n.t(
+                zhHans: "本地证书 (\(shortSHA)) 已保留在配置目录，当前未启用；下次开启无需重新创建。",
+                zhHant: "本機憑證 (\(shortSHA)) 已保留在設定目錄，目前未啟用；下次開啟無需重新建立。",
+                en: "Local certificate (\(shortSHA)) is kept in config folder but disabled; re-enabling needs no setup.",
+                ru: "Локальный сертификат (\(shortSHA)) сохранён, но отключён.",
+                lang
+            )
+        case .untrusted(let sha1):
+            let shortSHA = String(sha1.prefix(8))
+            return L10n.t(
+                zhHans: "本地证书 (\(shortSHA)) 尚未获系统信任；开启开关并验证 Touch ID / 密码即可启用。",
+                zhHant: "本機憑證 (\(shortSHA)) 尚未獲系統信任；開啟開關並驗證 Touch ID / 密碼即可啟用。",
+                en: "Local certificate (\(shortSHA)) is not trusted yet; enable the toggle and authorize once to use it.",
+                ru: "Сертификат (\(shortSHA)) ещё не подтверждён; включите переключатель и подтвердите доверие.",
+                lang
+            )
+        case .notProvisioned:
+            return L10n.t(
+                zhHans: "默认使用临时 Ad-hoc 签名（无需密码，但每次重建后创建新会话会再次询问文件权限）。",
+                zhHant: "預設使用臨時 Ad-hoc 簽章（無需密碼，但每次重建後建立新工作階段會再次詢問檔案權限）。",
+                en: "Using default ad-hoc signing (no password needed, but macOS re-prompts folder access after each rebuild).",
+                ru: "Используется временная подпись (без пароля, но macOS запрашивает доступ к папкам после каждой пересборки).",
+                lang
+            )
+        }
+    }
+}
+
+struct PersistentSigningTipPopover: View {
+    @Environment(\.appLanguage) private var lang
+    var actionTitle: String? = nil
+    var onAction: (() -> Void)? = nil
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 9) {
+            Label(
+                L10n.t(
+                    zhHans: "本地持久化签名说明",
+                    zhHant: "本機持久化簽章說明",
+                    en: "Persistent Local Signing Guide",
+                    ru: "О постоянной локальной подписи",
+                    lang
+                ),
+                systemImage: "checkmark.shield"
+            )
+            .font(.callout.weight(.semibold))
+            .foregroundStyle(.primary)
+
+            Divider()
+
+            VStack(alignment: .leading, spacing: 7) {
+                tipSection(
+                    title: L10n.t(
+                        zhHans: "1. 开启需要提供什么？",
+                        zhHant: "1. 開啟需要提供什麼？",
+                        en: "1. What you need to provide",
+                        ru: "1. Что потребуется",
+                        lang
+                    ),
+                    detail: L10n.t(
+                        zhHans: "仅首次开启时，系统会弹出一次 Touch ID 或 Mac 开机密码框，用于信任 Pilot 在独立目录生成的本地代码签名证书；切换证书后的第一次重建还需再点一次「允许访问文件」。不索取 Apple ID，也不修改你的登录钥匙串密码。",
+                        zhHant: "僅首次開啟時，系統會彈出一次 Touch ID 或 Mac 開機密碼框，用於信任 Pilot 在獨立目錄產生的本機程式碼簽章憑證；切換憑證後的第一次重建還需再點一次「允許存取檔案」。不索取 Apple ID，也不修改你的登入鑰匙圈密碼。",
+                        en: "On first enable, macOS asks once for Touch ID or your Mac password to trust Pilot's isolated code-signing certificate (scoped only to code signing, not HTTPS/SSL). You'll confirm folder access one final time on the first rebuild after switching. No Apple ID or login keychain password changes.",
+                        ru: "При первом включении macOS один раз запросит Touch ID или пароль Mac для доверия локальному сертификату подписи кода (не влияет на HTTPS/SSL). После первой пересборки понадобится последний раз разрешить доступ к папке.",
+                        lang
+                    )
+                )
+
+                tipSection(
+                    title: L10n.t(
+                        zhHans: "2. 开启有什么优点？",
+                        zhHant: "2. 開啟有什麼優點？",
+                        en: "2. Benefits when enabled",
+                        ru: "2. Преимущества",
+                        lang
+                    ),
+                    detail: L10n.t(
+                        zhHans: "以后无论原版 Antigravity 升级、Pilot 更新、切换图标还是强制重建副本，macOS 都会认出这是同一个应用，已有项目新建会话时不再重复弹出「请求访问文件」，麦克风与自动化权限也会一并保留。",
+                        zhHant: "以後無論原版 Antigravity 升級、Pilot 更新、切換圖示還是強制重建副本，macOS 都會認出這是同一個應用，已有專案新建工作階段時不再重複彈出「請求存取檔案」，麥克風與自動化權限也會一併保留。",
+                        en: "Across future Antigravity updates, Pilot updates, icon switches, and full rebuilds, macOS recognizes the same app identity—stopping repeated folder access prompts for existing projects while preserving mic & automation permissions.",
+                        ru: "При всех будущих обновлениях Antigravity, Pilot, смене значка и пересборках macOS сохранит идентификацию приложения — повторных запросов доступа к папкам больше не будет.",
+                        lang
+                    )
+                )
+
+                tipSection(
+                    title: L10n.t(
+                        zhHans: "3. 不开启或取消会怎样？",
+                        zhHant: "3. 不開啟或取消會怎樣？",
+                        en: "3. If left off or cancelled",
+                        ru: "3. Если не включать или отменить",
+                        lang
+                    ),
+                    detail: L10n.t(
+                        zhHans: "完全不影响正常使用：保持临时签名，不弹出密码框；若在系统认证框点「取消」，开关会自动恢复关闭状态。",
+                        zhHant: "完全不影響正常使用：保持臨時簽章，不彈出密碼框；若在系統認證框點「取消」，開關會自動恢復關閉狀態。",
+                        en: "Everything works normally with zero password prompts, though macOS will re-ask for folder access after each rebuild. Cancelling Touch ID reverts the toggle automatically.",
+                        ru: "Всё работает штатно без паролей, но macOS будет запрашивать доступ к папкам после каждой пересборки. Отмена Touch ID автоматически выключит тумблер.",
+                        lang
+                    )
+                )
+            }
+
+            if let actionTitle, let onAction {
+                Divider()
+
+                HStack {
+                    Spacer()
+                    Button(actionTitle) {
+                        onAction()
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.small)
+                }
+            }
+        }
+        .padding(13)
+        .frame(width: 320)
+    }
+
+    private func tipSection(title: String, detail: String) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(title)
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.primary)
+            Text(detail)
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
         }
     }
 }

@@ -7,6 +7,11 @@ enum RuntimeIconStyle: String, Codable, Equatable, CaseIterable, Sendable {
     case original
 }
 
+enum RuntimeSigningMode: String, Codable, Equatable, CaseIterable, Sendable {
+    case adHoc
+    case localSelfSigned
+}
+
 enum ChartPalettePreset: String, Codable, Equatable, CaseIterable, Identifiable, Sendable {
     case morandiClassic = "morandi-classic"
     case morandiWarm = "morandi-warm"
@@ -83,6 +88,7 @@ struct ProxyConfig: Codable, Equatable {
     var notifyOnApprovalNeeded: Bool
     var notifyOnQuotaRecovered: Bool
     var notifyOnlyWhenBackground: Bool
+    var signingMode: RuntimeSigningMode
 
     var useOriginalIcon: Bool {
         get { runtimeIconStyle == .original }
@@ -159,7 +165,8 @@ struct ProxyConfig: Codable, Equatable {
         notifyOnTaskComplete: true,
         notifyOnApprovalNeeded: true,
         notifyOnQuotaRecovered: true,
-        notifyOnlyWhenBackground: true
+        notifyOnlyWhenBackground: true,
+        signingMode: .adHoc
     )
 
     init(
@@ -185,7 +192,8 @@ struct ProxyConfig: Codable, Equatable {
         notifyOnTaskComplete: Bool = true,
         notifyOnApprovalNeeded: Bool = true,
         notifyOnQuotaRecovered: Bool = true,
-        notifyOnlyWhenBackground: Bool = true
+        notifyOnlyWhenBackground: Bool = true,
+        signingMode: RuntimeSigningMode = .adHoc
     ) {
         self.host = host
         self.hookPort = hookPort
@@ -210,6 +218,7 @@ struct ProxyConfig: Codable, Equatable {
         self.notifyOnApprovalNeeded = notifyOnApprovalNeeded
         self.notifyOnQuotaRecovered = notifyOnQuotaRecovered
         self.notifyOnlyWhenBackground = notifyOnlyWhenBackground
+        self.signingMode = signingMode
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -237,6 +246,7 @@ struct ProxyConfig: Codable, Equatable {
         case notifyOnApprovalNeeded
         case notifyOnQuotaRecovered
         case notifyOnlyWhenBackground
+        case signingMode
     }
 
     init(from decoder: Decoder) throws {
@@ -274,6 +284,7 @@ struct ProxyConfig: Codable, Equatable {
         notifyOnApprovalNeeded = try container.decodeIfPresent(Bool.self, forKey: .notifyOnApprovalNeeded) ?? true
         notifyOnQuotaRecovered = try container.decodeIfPresent(Bool.self, forKey: .notifyOnQuotaRecovered) ?? true
         notifyOnlyWhenBackground = try container.decodeIfPresent(Bool.self, forKey: .notifyOnlyWhenBackground) ?? true
+        signingMode = (try? container.decodeIfPresent(RuntimeSigningMode.self, forKey: .signingMode)) ?? .adHoc
     }
 
     func encode(to encoder: Encoder) throws {
@@ -302,6 +313,7 @@ struct ProxyConfig: Codable, Equatable {
         try container.encode(notifyOnApprovalNeeded, forKey: .notifyOnApprovalNeeded)
         try container.encode(notifyOnQuotaRecovered, forKey: .notifyOnQuotaRecovered)
         try container.encode(notifyOnlyWhenBackground, forKey: .notifyOnlyWhenBackground)
+        try container.encode(signingMode, forKey: .signingMode)
     }
 
     static func normalizeHost(_ raw: String) -> String {

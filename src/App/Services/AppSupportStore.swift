@@ -114,6 +114,22 @@ struct AppSupport {
         pluginsRoot.appendingPathComponent("antigravity-pilot", isDirectory: true)
     }
 
+    var signingDirectory: URL {
+        root.appendingPathComponent("Signing", isDirectory: true)
+    }
+
+    var signingKeychainURL: URL {
+        signingDirectory.appendingPathComponent("pilot-codesign.keychain-db")
+    }
+
+    var signingPassphraseURL: URL {
+        signingDirectory.appendingPathComponent(".keychain-pass")
+    }
+
+    var signingCertificateURL: URL {
+        signingDirectory.appendingPathComponent("pilot-codesign.cer")
+    }
+
     func ensureRoot() throws {
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
     }

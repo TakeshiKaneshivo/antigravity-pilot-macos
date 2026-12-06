@@ -10,10 +10,12 @@ BUILD_WEB=0
 NATIVE_ONLY=0
 CLEAN_BUILD=0
 NOTES_FILE=""
+SIGN_IDENTITY="${PILOT_CODESIGN_IDENTITY:-}"
+SIGN_KEYCHAIN="${PILOT_CODESIGN_KEYCHAIN:-}"
 usage() {
   cat <<'EOF'
 Usage:
-  ./build.sh [--dmg] [--native] [--clean] [--build-web] [--notes-file <path>] [-h|--help]
+  ./build.sh [--dmg] [--native] [--clean] [--build-web] [--notes-file <path>] [--sign-identity <id>] [-h|--help]
 
 Options:
   --dmg                Also create a compressed .dmg installer and latest.json in build/
@@ -21,10 +23,11 @@ Options:
   --clean              Remove build/.cache before building to force a full cold rebuild
   --build-web          Rebuild src/McpAppWeb/dist/dashboard.html via npm before packaging
   --notes-file <path>  Optional JSON (language map) or Markdown/text release notes for latest.json
+  --sign-identity <id> Optional code signing identity (env: PILOT_CODESIGN_IDENTITY, PILOT_CODESIGN_KEYCHAIN)
   -h, --help           Show this help.
 
 Environment overrides:
-  APP_VERSION  Bundle short version & DMG version (default: 0.2.2)
+  APP_VERSION  Bundle short version & DMG version (default: 0.2.3)
   MIN_MACOS    Minimum supported macOS version (default: 13.0)
   ARCHS        Space-separated architectures (default: "arm64 x86_64", or host arch with --native)
   SDKROOT      macOS SDK path (default: xcrun --show-sdk-path)
@@ -58,6 +61,14 @@ while (($#)); do
       NOTES_FILE="$2"
       shift 2
       ;;
+    --sign-identity)
+      if [[ $# -lt 2 ]]; then
+        echo "--sign-identity requires an identity argument" >&2
+        exit 2
+      fi
+      SIGN_IDENTITY="$2"
+      shift 2
+      ;;
     -h|--help)
       usage
       exit 0
@@ -83,7 +94,7 @@ mkdir -p "$BUILD_DIR" "$HASH_CACHE_DIR" "$ICON_CACHE_DIR" "$MODULE_CACHE_DIR" "$
 
 CC="${CC:-clang}"
 SWIFTC="${SWIFTC:-swiftc}"
-APP_VERSION="${APP_VERSION:-0.2.2}"
+APP_VERSION="${APP_VERSION:-0.2.3}"
 MIN_MACOS="${MIN_MACOS:-13.0}"
 if [[ "$NATIVE_ONLY" -eq 1 ]]; then
   ARCHS="$(uname -m)"
@@ -455,8 +466,57 @@ if command -v "$SWIFTC" >/dev/null 2>&1; then
 </plist>
 EOF
   echo "APPL????" >"$APP_CONTENTS/PkgInfo"
-  codesign --force --sign - "$APP_RESOURCES/antigravity-pilot-mcp"
-  codesign --force --deep --sign - "$APP_DIR"
+  if [[ -z "$SIGN_IDENTITY" && "$MAKE_DMG" -eq 0 ]]; then
+    PILOT_SUPPORT_DIR="$HOME/Library/Application Support/Antigravity Pilot"
+    PILOT_CFG="$PILOT_SUPPORT_DIR/config.json"
+    PILOT_KC="$PILOT_SUPPORT_DIR/Signing/pilot-codesign.keychain-db"
+    PILOT_PASS_FILE="$PILOT_SUPPORT_DIR/Signing/.keychain-pass"
+    if [[ -f "$PILOT_CFG" && -f "$PILOT_KC" && -f "$PILOT_PASS_FILE" ]] && command -v python3 >/dev/null 2>&1; then
+      if python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); sys.exit(0 if d.get("signingMode")=="localSelfSigned" else 1)' "$PILOT_CFG" 2>/dev/null; then
+        PILOT_KC_PASS="$(tr -d '\r\n' < "$PILOT_PASS_FILE" 2>/dev/null || true)"
+        if [[ -n "$PILOT_KC_PASS" ]] && security unlock-keychain -p "$PILOT_KC_PASS" "$PILOT_KC" >/dev/null 2>&1; then
+          AUTO_SHA1="$(security find-identity -v -p codesigning "$PILOT_KC" 2>/dev/null | awk '/"Antigravity Pilot Local Signer"/ {for(i=1;i<=NF;i++) if($i ~ /^[0-9A-Fa-f]{40}$/) {print toupper($i); exit}}')"
+          if [[ -n "$AUTO_SHA1" ]]; then
+            SIGN_IDENTITY="$AUTO_SHA1"
+            SIGN_KEYCHAIN="$PILOT_KC"
+          fi
+        fi
+      fi
+    fi
+  fi
+
+  if [[ -z "$SIGN_IDENTITY" ]]; then
+    SIGN_IDENTITY="-"
+  fi
+  APP_SIGN_ARGS=(--force --sign "$SIGN_IDENTITY")
+  if [[ "$SIGN_IDENTITY" != "-" ]]; then
+    APP_SIGN_ARGS+=(--timestamp=none)
+  fi
+  if [[ -n "$SIGN_KEYCHAIN" ]]; then
+    if [[ -f "$SIGN_KEYCHAIN" ]]; then
+      EXISTING_KCS=()
+      ALREADY_IN_LIST=0
+      while IFS= read -r kc_line; do
+        kc_line="${kc_line#"${kc_line%%[![:space:]]*}"}"
+        kc_line="${kc_line%"${kc_line##*[![:space:]]}"}"
+        kc_line="${kc_line#\"}"
+        kc_line="${kc_line%\"}"
+        if [[ -n "$kc_line" ]]; then
+          EXISTING_KCS+=("$kc_line")
+          if [[ "$kc_line" == "$SIGN_KEYCHAIN" ]]; then
+            ALREADY_IN_LIST=1
+          fi
+        fi
+      done < <(security list-keychains -d user 2>/dev/null || true)
+      if [[ "$ALREADY_IN_LIST" -eq 0 && "${#EXISTING_KCS[@]}" -gt 0 ]]; then
+        security list-keychains -d user -s "${EXISTING_KCS[@]}" "$SIGN_KEYCHAIN" >/dev/null 2>&1 || true
+      fi
+    fi
+    APP_SIGN_ARGS+=(--keychain "$SIGN_KEYCHAIN")
+  fi
+
+  codesign "${APP_SIGN_ARGS[@]}" "$APP_RESOURCES/antigravity-pilot-mcp"
+  codesign "${APP_SIGN_ARGS[@]}" --deep "$APP_DIR"
   codesign --verify --deep --strict "$APP_DIR"
 fi
 

@@ -387,7 +387,7 @@ function collapseChevron(cardId: string, collapsed: boolean): string {
   return `<button type="button" class="collapse-btn" data-action="toggle-card" data-card-id="${escapeHtml(cardId)}" aria-expanded="${collapsed ? 'false' : 'true'}" title="${collapsed ? tr('展开面板', 'Expand panel') : tr('收起面板', 'Collapse panel')}">▾</button>`;
 }
 
-const app = new App({ name: 'Antigravity Pilot', version: '0.2.2' }, {});
+const app = new App({ name: 'Antigravity Pilot', version: '0.2.3' }, {});
 
 type HostStyleVariables = Parameters<typeof applyHostStyleVariables>[0];
 

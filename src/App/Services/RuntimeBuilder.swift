@@ -276,6 +276,7 @@ enum HotUpdateCheckResult: Equatable, Sendable {
     case sourceVersionChanged
     case iconStyleChanged
     case pilotIconUpdated
+    case signingIdentityChanged
     case signatureInvalid
 
     var canHotUpdate: Bool {
@@ -354,6 +355,14 @@ enum HotUpdateCheckResult: Equatable, Sendable {
                 zhHant: "需重建 · 新圖示可用",
                 en: "Rebuild · New Icon",
                 ru: "Пересборка · Новый значок",
+                lang
+            )
+        case .signingIdentityChanged:
+            return L10n.t(
+                zhHans: "需重建 · 应用固定签名",
+                zhHant: "需重建 · 套用固定簽章",
+                en: "Rebuild · Apply Signing",
+                ru: "Пересборка · Подпись",
                 lang
             )
         case .signatureInvalid:
@@ -439,6 +448,14 @@ enum HotUpdateCheckResult: Equatable, Sendable {
                 zhHant: "偵測到新版 Pilot 圖示，點擊右側按鈕重建代理副本後，將同步更新 Dock 與應用視窗圖示。",
                 en: "A new Pilot icon is available. Rebuild the runtime copy to update your Dock and app window icon.",
                 ru: "Доступен новый значок Pilot. Пересоберите копию, чтобы обновить значок в Dock и окне.",
+                lang
+            )
+        case .signingIdentityChanged:
+            return L10n.t(
+                zhHans: "已开启本地持久化签名，需重建一次代理副本以应用固定证书（之后重建不再重复弹出文件访问授权）。",
+                zhHant: "已開啟本機持久化簽章，需重建一次代理副本以套用固定憑證（之後重建不再重複彈出檔案存取授權）。",
+                en: "Persistent local signing is enabled. Rebuild once to apply the certificate so future rebuilds keep file permissions.",
+                ru: "Включена постоянная локальная подпись. Пересоберите копию один раз, чтобы будущие пересборки сохраняли доступ к файлам.",
                 lang
             )
         case .signatureInvalid:
@@ -555,6 +572,18 @@ final class RuntimeBuilder {
             }
         }
 
+        if config.signingMode == .localSelfSigned,
+           let resolvedIdentity = SigningIdentityManager(support: support).resolveReadyIdentity() {
+            let recordedSigningSHA = readEnvValue(key: "AG_SIGNING_IDENTITY_SHA1", from: runtimeProxyEnv)
+            if let recordedSigningSHA {
+                if recordedSigningSHA.caseInsensitiveCompare(resolvedIdentity.sha1) != .orderedSame {
+                    return .signingIdentityChanged
+                }
+            } else if SigningIdentityManager.isBundleAdHoc(runtime) {
+                return .signingIdentityChanged
+            }
+        }
+
         return verifySignatureQuick(app: runtime) ? .hotUpdateReady : .signatureInvalid
     }
 
@@ -622,6 +651,17 @@ final class RuntimeBuilder {
         let iconSourceSHA256 = (config.runtimeIconStyle == .original) ? nil : Self.sha256File(resources.iconPNG)
         let launcherSourceSHA256 = Self.sha256File(resources.launcher)
         let dylibSourceSHA256 = Self.sha256File(resources.dylib)
+        let resolvedSigning: ResolvedSigningIdentity? = {
+            guard config.signingMode == .localSelfSigned else { return nil }
+            let mgr = SigningIdentityManager(support: support)
+            guard let candidate = mgr.resolveReadyIdentity() else { return nil }
+            do {
+                try mgr.preflightVerifyIdentity(candidate)
+                return candidate
+            } catch {
+                return nil
+            }
+        }()
         try Self.writeProxyEnv(
             config: config,
             to: appResources.appendingPathComponent("proxy.env"),
@@ -630,7 +670,8 @@ final class RuntimeBuilder {
             iconStyle: config.runtimeIconStyle,
             iconSourceSHA256: iconSourceSHA256,
             launcherSourceSHA256: launcherSourceSHA256,
-            dylibSourceSHA256: dylibSourceSHA256
+            dylibSourceSHA256: dylibSourceSHA256,
+            signingIdentitySHA1: resolvedSigning?.sha1 ?? "adhoc"
         )
         try run("/bin/chmod", ["+x", launcherDest.path])
 
@@ -695,7 +736,7 @@ final class RuntimeBuilder {
 
         progress(L10n.t("提取原版 Entitlements 并重签名...", "Extracting entitlements & re-signing...", lang))
         let entitlements = try prepareMergedEntitlements()
-        try sign(app: stagingApp, entitlements: entitlements)
+        try sign(app: stagingApp, entitlements: entitlements, signingIdentity: resolvedSigning)
 
         progress(L10n.t("原子替换 runtime...", "Swapping runtime bundle...", lang))
         var movedToBackup = false
@@ -837,6 +878,7 @@ final class RuntimeBuilder {
         iconSourceSHA256: String? = nil,
         launcherSourceSHA256: String? = nil,
         dylibSourceSHA256: String? = nil,
+        signingIdentitySHA1: String? = nil,
         pilotAppPath: String? = RuntimeBuilder.currentPilotAppPath()
     ) throws {
         let noProxy = config.effectiveNoProxy
@@ -875,6 +917,9 @@ final class RuntimeBuilder {
         }
         if let dylibSourceSHA256, !dylibSourceSHA256.isEmpty {
             lines.append("AG_DYLIB_SOURCE_SHA256=\(dylibSourceSHA256)")
+        }
+        if let signingIdentitySHA1, !signingIdentitySHA1.isEmpty {
+            lines.append("AG_SIGNING_IDENTITY_SHA1=\(signingIdentitySHA1)")
         }
         let contents = lines.joined(separator: "\n") + "\n"
         try contents.write(to: url, atomically: true, encoding: .utf8)
@@ -1066,47 +1111,74 @@ final class RuntimeBuilder {
         return url
     }
 
-    private func sign(app: URL, entitlements: URL) throws {
+    private func sign(app: URL, entitlements: URL, signingIdentity: ResolvedSigningIdentity? = nil) throws {
         try run("/usr/bin/xattr", ["-dr", "com.apple.quarantine", app.path], allowFailure: true)
+
+        if let signingIdentity {
+            let mgr = SigningIdentityManager(support: support)
+            mgr.ensureKeychainInSearchList(keychainPath: signingIdentity.keychainPath)
+            _ = mgr.unlockKeychainIfPresent()
+        }
 
         let script = """
         set -euo pipefail
         app="$1"
         entitlements="$2"
+        identity="$3"
+        keychain="${4:-}"
+
+        sign_args=(--force --sign "$identity")
+        if [[ "$identity" != "-" ]]; then
+          sign_args+=(--timestamp=none)
+        fi
+        if [[ -n "$keychain" ]]; then
+          sign_args+=(--keychain "$keychain")
+        fi
 
         ag_bin="$app/Contents/MacOS/Antigravity"
         if [[ -f "$ag_bin" ]]; then
           tmp_dir="$(/usr/bin/mktemp -d "${TMPDIR:-/tmp}/ag-sign.XXXXXX")"
           trap 'rm -rf "$tmp_dir"' EXIT
           /bin/mv "$ag_bin" "$tmp_dir/Antigravity"
-          /usr/bin/codesign --force --sign - --options runtime --entitlements "$entitlements" "$tmp_dir/Antigravity"
+          /usr/bin/codesign "${sign_args[@]}" --options runtime --entitlements "$entitlements" "$tmp_dir/Antigravity"
           /bin/mv "$tmp_dir/Antigravity" "$ag_bin"
           /bin/chmod +x "$ag_bin"
         fi
 
         while IFS= read -r -d '' item; do
           if /usr/bin/file "$item" | /usr/bin/grep -q 'Mach-O'; then
-            /usr/bin/codesign --force --sign - --options runtime --entitlements "$entitlements" "$item" >/dev/null 2>&1 || true
+            /usr/bin/codesign "${sign_args[@]}" --options runtime --entitlements "$entitlements" "$item" >/dev/null 2>&1 || true
           fi
         done < <(/usr/bin/find "$app/Contents/Frameworks" "$app/Contents/Resources" -type f \\( -perm -111 -o -name '*.dylib' -o -name '*.so' -o -name '*.node' \\) -print0 2>/dev/null)
 
         for fw in "$app/Contents/Frameworks"/*.framework; do
           if [[ -e "$fw" ]]; then
-            /usr/bin/codesign --force --sign - "$fw"
+            /usr/bin/codesign "${sign_args[@]}" "$fw"
           fi
         done
 
         for helper in "$app/Contents/Frameworks"/Antigravity\\ Helper*.app; do
           if [[ -e "$helper" ]]; then
-            /usr/bin/codesign --force --sign - --options runtime --entitlements "$entitlements" "$helper"
+            /usr/bin/codesign "${sign_args[@]}" --options runtime --entitlements "$entitlements" "$helper"
           fi
         done
 
-        /usr/bin/codesign --force --sign - --options runtime --entitlements "$entitlements" "$app"
+        /usr/bin/codesign "${sign_args[@]}" --options runtime --entitlements "$entitlements" "$app"
         /usr/bin/codesign --verify --deep --strict "$app"
         """
 
-        try run("/bin/bash", ["-c", script, "sign-runtime", app.path, entitlements.path])
+        try run(
+            "/bin/bash",
+            [
+                "-c",
+                script,
+                "sign-runtime",
+                app.path,
+                entitlements.path,
+                signingIdentity?.sha1 ?? "-",
+                signingIdentity?.keychainPath ?? ""
+            ]
+        )
     }
 
     private func refreshIconCaches(app: URL, restartDock: Bool) {
@@ -1414,9 +1486,18 @@ final class AppModel: ObservableObject {
     @Published var isWorking = false
     @Published var isExternalOperationActive = false
     @Published var requestedTab: MainTab?
+    @Published var requestedExpandMaintenanceCard = false
+    @Published var localSigningStatus: LocalSigningStatus = .notProvisioned
+    @Published var isConfiguringSigning = false
+    @Published var runtimeBundleIsAdHoc = true
 
     func requestOpenTab(_ tab: MainTab) {
         requestedTab = tab
+    }
+
+    func requestOpenMaintenanceSettings() {
+        requestedExpandMaintenanceCard = true
+        requestedTab = .settings
     }
 
     var isAnyOperationBusy: Bool {
@@ -1478,7 +1559,7 @@ final class AppModel: ObservableObject {
     }
 
     var appVersionText: String {
-        (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String) ?? "0.2.2"
+        (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String) ?? "0.2.3"
     }
 
     func load() {
@@ -1608,10 +1689,14 @@ final class AppModel: ObservableObject {
         let currentSupport = support
         DispatchQueue.global(qos: .utility).async { [weak self] in
             let evaluation = RuntimeBuilder.evaluateHotUpdate(config: currentCfg, support: currentSupport)
+            let signingStatus = SigningIdentityManager(support: currentSupport).inspectStatus()
+            let runtimeAdHoc = SigningIdentityManager.isBundleAdHoc(currentSupport.runtimeApp)
             DispatchQueue.main.async {
                 guard let self, self.runtimeStatusGeneration == gen else { return }
                 self.hotUpdateStatus = evaluation
                 self.canHotUpdate = evaluation.canHotUpdate
+                self.localSigningStatus = signingStatus
+                self.runtimeBundleIsAdHoc = runtimeAdHoc
                 if evaluation == .pilotIconUpdated, self.runtimeStatusKind == .ready {
                     self.runtimeStatusKind = .updateNeeded
                     self.runtimeSummary = L10n.t(
@@ -1619,6 +1704,15 @@ final class AppModel: ObservableObject {
                         zhHant: "原版 \(sourceVersion) · 偵測到新 Pilot 圖示，點擊右側重建以同步 Dock",
                         en: "Source \(sourceVersion) · New Pilot icon ready — click Rebuild to update Dock",
                         ru: "Оригинал \(sourceVersion) · Новый значок Pilot — пересоберите для обновления Dock",
+                        lang
+                    )
+                } else if evaluation == .signingIdentityChanged, self.runtimeStatusKind == .ready {
+                    self.runtimeStatusKind = .updateNeeded
+                    self.runtimeSummary = L10n.t(
+                        zhHans: "原版 \(sourceVersion) · 需重建一次副本以应用固定证书签名",
+                        zhHant: "原版 \(sourceVersion) · 需重建一次副本以套用固定憑證簽章",
+                        en: "Source \(sourceVersion) · Rebuild once to apply persistent signing",
+                        ru: "Оригинал \(sourceVersion) · Пересоберите копию для применения постоянной подписи",
                         lang
                     )
                 } else if !evaluation.canHotUpdate, self.runtimeStatusKind == .ready {
@@ -1652,6 +1746,121 @@ final class AppModel: ObservableObject {
     func refreshLoginItemState() {
         loginItemEnabled = LoginItemManager.isEnabled
         loginItemStatus = LoginItemManager.statusDescription(for: config.appLanguage)
+    }
+
+    func refreshSigningStatus() {
+        let currentSupport = support
+        Task { [weak self] in
+            let result = await Task.detached(priority: .utility) {
+                let status = SigningIdentityManager(support: currentSupport).inspectStatus()
+                let adHoc = SigningIdentityManager.isBundleAdHoc(currentSupport.runtimeApp)
+                return (status, adHoc)
+            }.value
+            guard let self else { return }
+            self.localSigningStatus = result.0
+            self.runtimeBundleIsAdHoc = result.1
+        }
+    }
+
+    func setPersistentSigningEnabled(_ enabled: Bool) {
+        guard !isConfiguringSigning, !isAnyOperationBusy else { return }
+        let lang = config.appLanguage
+        dismissFeedback()
+
+        if !enabled {
+            config.signingMode = .adHoc
+            savePreferencesOnly()
+            refreshSigningStatus()
+            showSuccessFeedback(L10n.t(
+                zhHans: "已切回默认临时签名（下次重建副本时生效）。",
+                zhHant: "已切回預設臨時簽章（下次重建副本時生效）。",
+                en: "Switched back to default ad-hoc signing (takes effect on next rebuild).",
+                ru: "Возвращена временная ad-hoc подпись (применится при следующей пересборке).",
+                lang
+            ))
+            return
+        }
+
+        isConfiguringSigning = true
+        let currentSupport = support
+        Task { [weak self] in
+            do {
+                _ = try await Task.detached(priority: .userInitiated) {
+                    try SigningIdentityManager(support: currentSupport).provisionAndTrustLocalSigner()
+                }.value
+                guard let self else { return }
+                self.config.signingMode = .localSelfSigned
+                self.savePreferencesOnly()
+                self.refreshSigningStatus()
+                self.isConfiguringSigning = false
+                if FileManager.default.fileExists(atPath: currentSupport.runtimeApp.path),
+                   self.runtimeBundleIsAdHoc {
+                    self.showSuccessFeedback(L10n.t(
+                        zhHans: "已信任本地持久化签名证书。请点击一次「重建副本」使其生效，之后重建将不再弹窗。",
+                        zhHant: "已信任本機持久化簽章憑證。請點擊一次「重建副本」使其生效，之後重建將不再彈窗。",
+                        en: "Local signing certificate trusted. Rebuild the runtime once to apply; future rebuilds will keep folder permissions.",
+                        ru: "Локальный сертификат подтверждён. Пересоберите копию один раз для применения.",
+                        lang
+                    ), autoDismissAfter: 5.0)
+                } else {
+                    self.showSuccessFeedback(L10n.t(
+                        zhHans: "已开启本地持久化签名，后续重建副本将保留文件访问权限。",
+                        zhHant: "已開啟本機持久化簽章，後續重建副本將保留檔案存取權限。",
+                        en: "Persistent local signing enabled. Future rebuilds will preserve file access permissions.",
+                        ru: "Постоянная локальная подпись включена; доступ к файлам сохранится при пересборках.",
+                        lang
+                    ))
+                }
+            } catch SigningIdentityError.userCancelled {
+                guard let self else { return }
+                self.config.signingMode = .adHoc
+                self.savePreferencesOnly()
+                self.refreshSigningStatus()
+                self.isConfiguringSigning = false
+                self.showSuccessFeedback(L10n.t(
+                    zhHans: "已取消本地签名证书信任，将继续使用默认临时签名。",
+                    zhHant: "已取消本機簽章憑證信任，將繼續使用預設臨時簽章。",
+                    en: "Cancelled trusting the local signing certificate. Keeping default ad-hoc signing.",
+                    ru: "Доверие сертификату отменено. Продолжаем использовать временную подпись.",
+                    lang
+                ))
+            } catch {
+                guard let self else { return }
+                self.config.signingMode = .adHoc
+                self.savePreferencesOnly()
+                self.refreshSigningStatus()
+                self.isConfiguringSigning = false
+                self.showErrorFeedback(error.localizedDescription)
+            }
+        }
+    }
+
+    func removeLocalSigningIdentity() {
+        guard !isConfiguringSigning, !isAnyOperationBusy else { return }
+        let lang = config.appLanguage
+        dismissFeedback()
+        let currentSupport = support
+        Task { [weak self] in
+            do {
+                try await Task.detached(priority: .userInitiated) {
+                    try SigningIdentityManager(support: currentSupport).removeLocalSigner()
+                }.value
+                guard let self else { return }
+                self.config.signingMode = .adHoc
+                self.savePreferencesOnly()
+                self.refreshSigningStatus()
+                self.showSuccessFeedback(L10n.t(
+                    zhHans: "已移除本地持久化签名证书与专用钥匙串。",
+                    zhHant: "已移除本機持久化簽章憑證與專用鑰匙圈。",
+                    en: "Removed local signing certificate and dedicated keychain.",
+                    ru: "Локальный сертификат и отдельная связка ключей удалены.",
+                    lang
+                ))
+            } catch {
+                guard let self else { return }
+                self.showErrorFeedback(error.localizedDescription)
+            }
+        }
     }
 
     func refreshMcpPluginStatus(autoSyncIfOutdated: Bool = false) {

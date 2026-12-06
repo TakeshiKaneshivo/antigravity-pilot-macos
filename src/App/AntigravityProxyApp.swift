@@ -1774,7 +1774,7 @@ enum SmokeTestRunner {
         )
         let allResults: [HotUpdateCheckResult] = [
             .hotUpdateReady, .missingSourceApp, .runtimeNotBuilt, .runtimeIncomplete,
-            .proxyBinaryUpdated, .legacyUpdaterPresent, .sourceVersionChanged, .iconStyleChanged, .pilotIconUpdated, .signatureInvalid
+            .proxyBinaryUpdated, .legacyUpdaterPresent, .sourceVersionChanged, .iconStyleChanged, .pilotIconUpdated, .signingIdentityChanged, .signatureInvalid
         ]
         let allStringsValid = allResults.allSatisfy { item in
             AppLanguage.allCases.filter { $0 != .system }.allSatisfy { lang in
@@ -3091,6 +3091,62 @@ enum SmokeTestRunner {
                 && !UpdateCheckPolicy.shouldScheduleRetry(consecutiveFailures: 4),
             "UpdateCheckPolicy enforces 6h cooldown, 15m failure retries capped at 3, and recovery catch-up"
         )
+
+        // 28. ProxyConfig signingMode backward compatibility & isolated SigningIdentityManager provisioning
+        let legacyConfigJSON = """
+        {
+          "host": "127.0.0.1",
+          "hookPort": 7890,
+          "envScheme": "http",
+          "envPort": 7890
+        }
+        """
+        let decodedLegacySigningCfg = try? JSONDecoder().decode(ProxyConfig.self, from: Data(legacyConfigJSON.utf8))
+        var roundTripSigningCfg = ProxyConfig.defaultConfig
+        roundTripSigningCfg.signingMode = .localSelfSigned
+        let encodedSigningData = try? JSONEncoder().encode(roundTripSigningCfg)
+        let decodedSigningCfg = encodedSigningData.flatMap { try? JSONDecoder().decode(ProxyConfig.self, from: $0) }
+        check(
+            decodedLegacySigningCfg?.signingMode == .adHoc && decodedSigningCfg?.signingMode == .localSelfSigned,
+            "ProxyConfig defaults missing signingMode to .adHoc and round-trips .localSelfSigned"
+        )
+
+        let tempSigningRoot = FileManager.default.temporaryDirectory
+            .appendingPathComponent("ag-pilot-signing-smoke-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tempSigningRoot) }
+        let tempSigningSupport = AppSupport(rootOverride: tempSigningRoot)
+        let signingMgr = SigningIdentityManager(support: tempSigningSupport)
+        do {
+            let initialSigningStatus = signingMgr.inspectStatus()
+            let created = try signingMgr.createLocalKeychainAndCertificate()
+            let afterCreateStatus = signingMgr.inspectStatus()
+            let keychainExistedBeforeRemove = FileManager.default.fileExists(atPath: tempSigningSupport.signingKeychainURL.path)
+            let passAttrs = try? FileManager.default.attributesOfItem(atPath: tempSigningSupport.signingPassphraseURL.path)
+            let passMode = (passAttrs?[.posixPermissions] as? NSNumber)?.intValue ?? 0
+            let envTestURL = tempSigningRoot.appendingPathComponent("proxy.env")
+            try RuntimeBuilder.writeProxyEnv(
+                config: roundTripSigningCfg,
+                to: envTestURL,
+                sourceVersion: "1.0.0",
+                signingIdentitySHA1: created.sha1
+            )
+            let readSigningSHA = RuntimeBuilder.readEnvValue(key: "AG_SIGNING_IDENTITY_SHA1", from: envTestURL)
+            try signingMgr.removeLocalSigner()
+            let afterRemoveStatus = signingMgr.inspectStatus()
+            check(
+                initialSigningStatus == .notProvisioned
+                    && created.sha1.count == 40
+                    && keychainExistedBeforeRemove
+                    && !FileManager.default.fileExists(atPath: tempSigningSupport.signingKeychainURL.path)
+                    && passMode == 0o600
+                    && afterCreateStatus == .untrusted(sha1: created.sha1)
+                    && readSigningSHA == created.sha1
+                    && afterRemoveStatus == .notProvisioned,
+                "SigningIdentityManager generates isolated cert/keychain (0600 pass), writes AG_SIGNING_IDENTITY_SHA1, and cleans up"
+            )
+        } catch {
+            check(false, "SigningIdentityManager isolated smoke test failed: \(error.localizedDescription)")
+        }
 
         exit(tracker.hasFailed ? 1 : 0)
     }

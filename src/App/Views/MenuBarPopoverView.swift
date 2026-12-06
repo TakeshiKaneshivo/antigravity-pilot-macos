@@ -157,6 +157,18 @@ struct MenuBarPopoverView: View {
                         lang
                     )
                 )
+            case .signingIdentityChanged:
+                return (
+                    "checkmark.shield",
+                    .orange,
+                    L10n.t(
+                        zhHans: "需重建一次应用固定签名 · 打开主窗口",
+                        zhHant: "需重建一次套用固定簽章 · 開啟主視窗",
+                        en: "Rebuild once to apply persistent signing",
+                        ru: "Пересоберите копию для постоянной подписи",
+                        lang
+                    )
+                )
             default:
                 return (
                     "exclamationmark.arrow.circlepath",

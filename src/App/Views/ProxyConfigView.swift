@@ -17,6 +17,8 @@ struct ProxyConfigView: View {
     @State private var activeAntigravityPopover: AntigravityCheckPopover?
     @State private var showProxyDefaultsTipPopover = false
     @State private var isHoveringProxyTip = false
+    @State private var showSigningTipPopover = false
+    @State private var isHoveringSigningTip = false
 
     private var isBusy: Bool {
         appModel.isWorking || antigravityUpdateStore.state.isBusy
@@ -151,6 +153,13 @@ struct ProxyConfigView: View {
                                 .truncationMode(.tail)
 
                             antigravityCheckButton
+
+                            if appModel.runtimeStatusKind != .missingSource {
+                                Text("·")
+                                    .font(.caption2)
+                                    .foregroundStyle(.tertiary)
+                                heroSigningBadge
+                            }
                         }
                     }
 
@@ -576,6 +585,84 @@ struct ProxyConfigView: View {
         }
     }
 
+    private var isPersistentSigningEnabledAndReady: Bool {
+        appModel.config.signingMode == .localSelfSigned && appModel.localSigningStatus.isReady
+    }
+
+    private var needsRebuildForSigning: Bool {
+        isPersistentSigningEnabledAndReady
+            && FileManager.default.fileExists(atPath: appModel.support.runtimeApp.path)
+            && (appModel.runtimeBundleIsAdHoc || appModel.hotUpdateStatus == .signingIdentityChanged)
+    }
+
+    private var heroSigningBadge: some View {
+        let iconName: String = {
+            if isPersistentSigningEnabledAndReady {
+                return needsRebuildForSigning ? "exclamationmark.shield.fill" : "checkmark.shield.fill"
+            }
+            return "shield"
+        }()
+        let iconColor: Color = {
+            if isPersistentSigningEnabledAndReady {
+                return needsRebuildForSigning ? .orange : .green
+            }
+            return isHoveringSigningTip ? .primary : .secondary
+        }()
+        let textColor: Color = {
+            if isPersistentSigningEnabledAndReady {
+                return needsRebuildForSigning ? .orange : .green
+            }
+            return isHoveringSigningTip ? .primary : .secondary
+        }()
+        let labelText: String = {
+            if isPersistentSigningEnabledAndReady {
+                return needsRebuildForSigning
+                    ? L10n.t(zhHans: "待重建生效", zhHant: "待重建生效", en: "Rebuild Needed", ru: "Пересборка", lang)
+                    : L10n.t(zhHans: "固定签名", zhHant: "固定簽章", en: "Persistent", ru: "Пост. подпись", lang)
+            }
+            return L10n.t(zhHans: "临时签名", zhHant: "臨時簽章", en: "Ad-hoc", ru: "Врем. подпись", lang)
+        }()
+
+        return Button {
+            showSigningTipPopover.toggle()
+        } label: {
+            HStack(spacing: 3) {
+                Image(systemName: iconName)
+                    .foregroundStyle(iconColor)
+                Text(labelText)
+                    .foregroundStyle(textColor)
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 8, weight: .semibold))
+                    .foregroundStyle(.tertiary)
+            }
+            .font(.caption2.weight(.medium))
+            .fixedSize(horizontal: true, vertical: false)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { hovering in
+            isHoveringSigningTip = hovering
+        }
+        .help(L10n.t(
+            zhHans: "查看副本签名状态、开启固定签名的优点与所需验证",
+            zhHant: "查看副本簽章狀態、開啟固定簽章的優點與所需驗證",
+            en: "View runtime signing status, benefits, and setup requirements",
+            ru: "Статус подписи копии, преимущества и требования",
+            lang
+        ))
+        .popover(isPresented: $showSigningTipPopover, arrowEdge: .bottom) {
+            PersistentSigningTipPopover(
+                actionTitle: isPersistentSigningEnabledAndReady
+                    ? L10n.t(zhHans: "前往高级设置管理 ›", zhHant: "前往進階設定管理 ›", en: "Manage in Settings ›", ru: "Настройки подписи ›", lang)
+                    : L10n.t(zhHans: "前往高级设置开启 ›", zhHant: "前往進階設定開啟 ›", en: "Enable in Settings ›", ru: "Включить в настройках ›", lang),
+                onAction: {
+                    showSigningTipPopover = false
+                    appModel.requestOpenMaintenanceSettings()
+                }
+            )
+        }
+    }
+
     private var pluginSummaryText: String {
         switch appModel.mcpPluginStatus {
         case .notInstalled:
@@ -932,7 +1019,7 @@ struct ProxyConfigView: View {
         case .missingSourceApp, .runtimeNotBuilt:
             return .secondary
         case .runtimeIncomplete, .proxyBinaryUpdated, .legacyUpdaterPresent,
-             .sourceVersionChanged, .iconStyleChanged, .pilotIconUpdated, .signatureInvalid:
+             .sourceVersionChanged, .iconStyleChanged, .pilotIconUpdated, .signingIdentityChanged, .signatureInvalid:
             return .orange
         }
     }

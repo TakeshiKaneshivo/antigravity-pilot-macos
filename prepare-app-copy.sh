@@ -7,6 +7,8 @@ DEST_APP="$ROOT/Antigravity-Pilot.app"
 PROXY_URL="socks5://127.0.0.1:7890"
 ENV_PROXY_URL="http://127.0.0.1:7890"
 PYTHON_BIN="${PYTHON_BIN:-$(command -v python3 || true)}"
+SIGN_IDENTITY="${PILOT_CODESIGN_IDENTITY:-}"
+SIGN_KEYCHAIN="${PILOT_CODESIGN_KEYCHAIN:-}"
 
 usage() {
   cat <<'EOF'
@@ -14,12 +16,14 @@ Usage:
   ./prepare-app-copy.sh [options]
 
 Options:
-  --source PATH       Source Antigravity.app. Default: /Applications/Antigravity.app
-  --dest PATH         Destination app copy. Default: ./Antigravity-Pilot.app
-  --proxy URL         Dylib SOCKS5 proxy URL. Default: socks5://127.0.0.1:7890
-  --env-proxy URL     HTTP_PROXY/HTTPS_PROXY/ALL_PROXY URL. Default: http://127.0.0.1:7890
-  --replace           Remove existing destination before copying.
-  -h, --help          Show this help.
+  --source PATH         Source Antigravity.app. Default: /Applications/Antigravity.app
+  --dest PATH           Destination app copy. Default: ./Antigravity-Pilot.app
+  --proxy URL           Dylib SOCKS5 proxy URL. Default: socks5://127.0.0.1:7890
+  --env-proxy URL       HTTP_PROXY/HTTPS_PROXY/ALL_PROXY URL. Default: http://127.0.0.1:7890
+  --sign-identity ID    Code signing identity name or SHA-1 (default: auto or ad-hoc '-')
+  --keychain PATH       Optional keychain path for --sign-identity
+  --replace             Remove existing destination before copying.
+  -h, --help            Show this help.
 EOF
 }
 
@@ -44,6 +48,16 @@ while (($#)); do
     --env-proxy)
       [[ $# -ge 2 ]] || { echo "Missing --env-proxy value" >&2; exit 2; }
       ENV_PROXY_URL="$2"
+      shift 2
+      ;;
+    --sign-identity)
+      [[ $# -ge 2 ]] || { echo "Missing --sign-identity value" >&2; exit 2; }
+      SIGN_IDENTITY="$2"
+      shift 2
+      ;;
+    --keychain)
+      [[ $# -ge 2 ]] || { echo "Missing --keychain value" >&2; exit 2; }
+      SIGN_KEYCHAIN="$2"
       shift 2
       ;;
     --replace)
@@ -116,9 +130,66 @@ fi
 if [[ -n "$LAUNCHER_SHA256" ]]; then
   printf 'AG_LAUNCHER_SOURCE_SHA256=%s\n' "$LAUNCHER_SHA256" >>"$DEST_APP/Contents/Resources/proxy.env"
 fi
+if [[ -z "$SIGN_IDENTITY" ]]; then
+  PILOT_SUPPORT_DIR="$HOME/Library/Application Support/Antigravity Pilot"
+  PILOT_CFG="$PILOT_SUPPORT_DIR/config.json"
+  PILOT_KC="$PILOT_SUPPORT_DIR/Signing/pilot-codesign.keychain-db"
+  PILOT_PASS_FILE="$PILOT_SUPPORT_DIR/Signing/.keychain-pass"
+  if [[ -f "$PILOT_CFG" && -f "$PILOT_KC" && -f "$PILOT_PASS_FILE" && -x "$PYTHON_BIN" ]]; then
+    if "$PYTHON_BIN" -c 'import json,sys; d=json.load(open(sys.argv[1])); sys.exit(0 if d.get("signingMode")=="localSelfSigned" else 1)' "$PILOT_CFG" 2>/dev/null; then
+      PILOT_KC_PASS="$(tr -d '\r\n' < "$PILOT_PASS_FILE" 2>/dev/null || true)"
+      if [[ -n "$PILOT_KC_PASS" ]] && security unlock-keychain -p "$PILOT_KC_PASS" "$PILOT_KC" >/dev/null 2>&1; then
+        AUTO_SHA1="$(security find-identity -v -p codesigning "$PILOT_KC" 2>/dev/null | awk '/"Antigravity Pilot Local Signer"/ {for(i=1;i<=NF;i++) if($i ~ /^[0-9A-Fa-f]{40}$/) {print toupper($i); exit}}')"
+        if [[ -n "$AUTO_SHA1" ]]; then
+          SIGN_IDENTITY="$AUTO_SHA1"
+          SIGN_KEYCHAIN="$PILOT_KC"
+        fi
+      fi
+    fi
+  fi
+fi
+
+if [[ -z "$SIGN_IDENTITY" ]]; then
+  SIGN_IDENTITY="-"
+fi
+
+SIGN_ARGS=(--force --sign "$SIGN_IDENTITY")
+RECORDED_SIGN_SHA1="adhoc"
+if [[ "$SIGN_IDENTITY" != "-" ]]; then
+  SIGN_ARGS+=(--timestamp=none)
+  if [[ "$SIGN_IDENTITY" =~ ^[0-9A-Fa-f]{40}$ ]]; then
+    RECORDED_SIGN_SHA1="$(printf '%s' "$SIGN_IDENTITY" | tr '[:lower:]' '[:upper:]')"
+  else
+    RECORDED_SIGN_SHA1="$SIGN_IDENTITY"
+  fi
+fi
+if [[ -n "$SIGN_KEYCHAIN" ]]; then
+  if [[ -f "$SIGN_KEYCHAIN" ]]; then
+    EXISTING_KCS=()
+    ALREADY_IN_LIST=0
+    while IFS= read -r kc_line; do
+      kc_line="${kc_line#"${kc_line%%[![:space:]]*}"}"
+      kc_line="${kc_line%"${kc_line##*[![:space:]]}"}"
+      kc_line="${kc_line#\"}"
+      kc_line="${kc_line%\"}"
+      if [[ -n "$kc_line" ]]; then
+        EXISTING_KCS+=("$kc_line")
+        if [[ "$kc_line" == "$SIGN_KEYCHAIN" ]]; then
+          ALREADY_IN_LIST=1
+        fi
+      fi
+    done < <(security list-keychains -d user 2>/dev/null || true)
+    if [[ "$ALREADY_IN_LIST" -eq 0 && "${#EXISTING_KCS[@]}" -gt 0 ]]; then
+      security list-keychains -d user -s "${EXISTING_KCS[@]}" "$SIGN_KEYCHAIN" >/dev/null 2>&1 || true
+    fi
+  fi
+  SIGN_ARGS+=(--keychain "$SIGN_KEYCHAIN")
+fi
+
 if [[ -n "$DYLIB_SHA256" ]]; then
   printf 'AG_DYLIB_SOURCE_SHA256=%s\n' "$DYLIB_SHA256" >>"$DEST_APP/Contents/Resources/proxy.env"
 fi
+printf 'AG_SIGNING_IDENTITY_SHA1=%s\n' "$RECORDED_SIGN_SHA1" >>"$DEST_APP/Contents/Resources/proxy.env"
 
 PROXY_ICON_NAME="antigravity-pilot.icns"
 PROXY_ICON_PATH="$DEST_APP/Contents/Resources/$PROXY_ICON_NAME"
@@ -264,38 +335,38 @@ rm -f "$DEST_APP/Contents/Resources/app-update.yml"
 echo "Removing quarantine attributes if present..."
 xattr -dr com.apple.quarantine "$DEST_APP" 2>/dev/null || true
 
-echo "Ad-hoc signing Antigravity executable with DYLD injection entitlements..."
+echo "Signing Antigravity executable ($SIGN_IDENTITY) with DYLD injection entitlements..."
 AG_BIN="$DEST_APP/Contents/MacOS/Antigravity"
 if [[ -f "$AG_BIN" ]]; then
   TMP_SIGN_DIR="$(mktemp -d "${TMPDIR:-/tmp}/ag-sign.XXXXXX")"
   mv "$AG_BIN" "$TMP_SIGN_DIR/Antigravity"
-  codesign --force --sign - --options runtime --entitlements "$ENTITLEMENTS" "$TMP_SIGN_DIR/Antigravity"
+  codesign "${SIGN_ARGS[@]}" --options runtime --entitlements "$ENTITLEMENTS" "$TMP_SIGN_DIR/Antigravity"
   mv "$TMP_SIGN_DIR/Antigravity" "$AG_BIN"
   chmod +x "$AG_BIN"
   rmdir "$TMP_SIGN_DIR"
 fi
 
-echo "Ad-hoc signing frameworks, helpers, and native libraries..."
+echo "Signing frameworks, helpers, and native libraries..."
 while IFS= read -r -d '' item; do
   if file "$item" | grep -q 'Mach-O'; then
-    codesign --force --sign - --options runtime --entitlements "$ENTITLEMENTS" "$item" >/dev/null 2>&1 || true
+    codesign "${SIGN_ARGS[@]}" --options runtime --entitlements "$ENTITLEMENTS" "$item" >/dev/null 2>&1 || true
   fi
 done < <(find "$DEST_APP/Contents/Frameworks" "$DEST_APP/Contents/Resources" -type f \( -perm -111 -o -name '*.dylib' -o -name '*.so' -o -name '*.node' \) -print0 2>/dev/null)
 
 for fw in "$DEST_APP/Contents/Frameworks"/*.framework; do
   if [[ -e "$fw" ]]; then
-    codesign --force --sign - "$fw"
+    codesign "${SIGN_ARGS[@]}" "$fw"
   fi
 done
 
 for helper in "$DEST_APP/Contents/Frameworks"/Antigravity\ Helper*.app; do
   if [[ -e "$helper" ]]; then
-    codesign --force --sign - --options runtime --entitlements "$ENTITLEMENTS" "$helper"
+    codesign "${SIGN_ARGS[@]}" --options runtime --entitlements "$ENTITLEMENTS" "$helper"
   fi
 done
 
-echo "Ad-hoc signing app bundle with DYLD injection entitlements..."
-codesign --force --sign - --options runtime --entitlements "$ENTITLEMENTS" "$DEST_APP"
+echo "Signing app bundle ($SIGN_IDENTITY) with DYLD injection entitlements..."
+codesign "${SIGN_ARGS[@]}" --options runtime --entitlements "$ENTITLEMENTS" "$DEST_APP"
 
 echo "Verifying signature..."
 codesign --verify --deep --strict "$DEST_APP"
