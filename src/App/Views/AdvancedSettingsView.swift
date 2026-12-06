@@ -228,7 +228,7 @@ struct AdvancedSettingsView: View {
                         .help(menuBarPreviewText)
 
                         PilotStatusPill(
-                            text: appModel.loginItemStatus,
+                            text: LoginItemManager.compactBadgeText(for: lang),
                             color: appModel.loginItemEnabled ? .green : .secondary,
                             showDot: false
                         )
@@ -357,7 +357,7 @@ struct AdvancedSettingsView: View {
 
                     Divider()
 
-                    HStack {
+                    VStack(alignment: .leading, spacing: 4) {
                         Toggle(
                             L10n.t("开机登录时自动启动 Antigravity Pilot", "Launch Antigravity Pilot at login", lang),
                             isOn: Binding(
@@ -366,12 +366,12 @@ struct AdvancedSettingsView: View {
                             )
                         )
                         .font(.callout)
-                        Spacer()
-                        PilotStatusPill(
-                            text: appModel.loginItemStatus,
-                            color: appModel.loginItemEnabled ? .green : .secondary,
-                            showDot: false
-                        )
+
+                        Text(LoginItemManager.statusDescription(for: lang))
+                            .font(.caption2)
+                            .foregroundStyle(appModel.loginItemEnabled ? .green : .secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .padding(.leading, 18)
                     }
                 }
             }
@@ -994,6 +994,7 @@ struct AdvancedSettingsView: View {
                             NSWorkspace.shared.open(appModel.support.root)
                         }
                         .controlSize(.small)
+                        .fixedSize()
 
                         if appModel.localSigningStatus.hasKeychainFiles {
                             Button(L10n.t(
@@ -1006,6 +1007,7 @@ struct AdvancedSettingsView: View {
                                 appModel.removeLocalSigningIdentity()
                             }
                             .controlSize(.small)
+                            .fixedSize()
                             .disabled(appModel.isConfiguringSigning)
                         }
 
@@ -1022,35 +1024,48 @@ struct AdvancedSettingsView: View {
                         .buttonStyle(.borderedProminent)
                         .tint(.orange)
                         .controlSize(.small)
+                        .fixedSize()
                     }
 
                     HStack(spacing: 8) {
                         Button {
                             showStorageCleanupSheet = true
                         } label: {
-                            HStack(spacing: 5) {
-                                Label(
-                                    L10n.t(
-                                        zhHans: "存储清理…",
-                                        zhHant: "儲存清理…",
-                                        en: "Storage Cleanup…",
-                                        ru: "Очистка кэша…",
-                                        lang
-                                    ),
-                                    systemImage: "trash"
-                                )
+                            HStack(spacing: 4) {
+                                Image(systemName: "trash")
+                                    .font(.caption)
+                                Text(L10n.t(
+                                    zhHans: "清理缓存",
+                                    zhHant: "清理快取",
+                                    en: "Clean Cache",
+                                    ru: "Очистить кэш",
+                                    lang
+                                ))
+                                .lineLimit(1)
                                 if let bytes = reclaimableBytes, bytes > 0 {
+                                    Text("·")
+                                        .foregroundStyle(.tertiary)
                                     Text(ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file))
                                         .font(.caption2.weight(.semibold))
                                         .monospacedDigit()
                                         .foregroundStyle(.orange)
+                                        .lineLimit(1)
                                 } else if isScanningReclaimable {
                                     ProgressView()
                                         .controlSize(.mini)
                                 }
                             }
                         }
+                        .buttonStyle(.bordered)
                         .controlSize(.small)
+                        .fixedSize()
+                        .help(L10n.t(
+                            zhHans: "安全移入废纸篓清理缓存，可在清理记录中一键还原",
+                            zhHant: "安全移入垃圾桶清理快取，可在清理記錄中一鍵還原",
+                            en: "Safely clean caches to Trash with one-click restore in the cleanup journal",
+                            ru: "Безопасное перемещение кэша в Корзину с восстановлением в один клик",
+                            lang
+                        ))
 
                         Menu {
                             Button(L10n.t(
@@ -1073,36 +1088,67 @@ struct AdvancedSettingsView: View {
                                 importConfigBackup()
                             }
                         } label: {
-                            Label(
-                                L10n.t(
-                                    zhHans: "备份/恢复配置",
-                                    zhHant: "備份/恢復設定",
-                                    en: "Backup / Restore",
-                                    ru: "Резервная копия",
+                            HStack(spacing: 4) {
+                                Image(systemName: "externaldrive.badge.timemachine")
+                                    .font(.caption)
+                                Text(L10n.t(
+                                    zhHans: "备份与恢复",
+                                    zhHant: "備份與恢復",
+                                    en: "Backup & Restore",
+                                    ru: "Резерв. копия",
                                     lang
-                                ),
-                                systemImage: "externaldrive.badge.timemachine"
+                                ))
+                                .font(.system(size: 12))
+                                .lineLimit(1)
+                                Image(systemName: "chevron.down")
+                                    .font(.system(size: 8.5, weight: .semibold))
+                                    .foregroundStyle(.secondary)
+                            }
+                            .foregroundStyle(.primary)
+                            .padding(.horizontal, 8)
+                            .frame(height: 20)
+                            .background(
+                                RoundedRectangle(cornerRadius: 5, style: .continuous)
+                                    .fill(colorScheme == .dark ? Color.white.opacity(0.09) : Color(NSColor.controlBackgroundColor))
                             )
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 5, style: .continuous)
+                                    .strokeBorder(Color.primary.opacity(colorScheme == .dark ? 0.22 : 0.16), lineWidth: 0.75)
+                            )
+                            .contentShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
                         }
-                        .controlSize(.small)
+                        .menuStyle(.borderlessButton)
+                        .menuIndicator(.hidden)
+                        .fixedSize()
 
                         Spacer()
 
                         Button {
                             exportRedactedDiagnostics()
                         } label: {
-                            Label(
-                                L10n.t(
-                                    zhHans: "导出脱敏诊断包…",
-                                    zhHant: "匯出脫敏診斷包…",
-                                    en: "Export Redacted Diagnostics…",
-                                    ru: "Экспорт диагностики…",
+                            HStack(spacing: 4) {
+                                Image(systemName: "doc.text.magnifyingglass")
+                                    .font(.caption)
+                                Text(L10n.t(
+                                    zhHans: "导出诊断包",
+                                    zhHant: "匯出診斷包",
+                                    en: "Export Diagnostics",
+                                    ru: "Экспорт диагностики",
                                     lang
-                                ),
-                                systemImage: "doc.text.magnifyingglass"
-                            )
+                                ))
+                                .lineLimit(1)
+                            }
                         }
+                        .buttonStyle(.bordered)
                         .controlSize(.small)
+                        .fixedSize()
+                        .help(L10n.t(
+                            zhHans: "导出已脱敏的配置、健康诊断与日志信息包（JSON）",
+                            zhHant: "匯出已脫敏的設定、健康診斷與日誌資訊包（JSON）",
+                            en: "Export redacted config, health diagnostics, and log summary (JSON)",
+                            ru: "Экспорт обезличенной диагностики и логов (JSON)",
+                            lang
+                        ))
                     }
                 }
             }

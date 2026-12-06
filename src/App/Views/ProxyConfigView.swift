@@ -3,6 +3,7 @@ import SwiftUI
 
 struct ProxyConfigView: View {
     @Environment(\.appLanguage) private var lang
+    @Environment(\.colorScheme) private var colorScheme
     @ObservedObject var appModel: AppModel
     @ObservedObject var antigravityUpdateStore: AntigravityUpdateStore
     var onHideToMenuBar: () -> Void
@@ -34,6 +35,8 @@ struct ProxyConfigView: View {
     @State private var newProfileName = ""
     @State private var showRenameProfilePopover = false
     @State private var renameProfileName = ""
+    @State private var didCopyCLI = false
+    @State private var cliCopyFlashTask: Task<Void, Never>?
 
     private var isBusy: Bool {
         appModel.isWorking || antigravityUpdateStore.state.isBusy
@@ -140,6 +143,7 @@ struct ProxyConfigView: View {
         }
         .onDisappear {
             usernameSaveTask?.cancel()
+            cliCopyFlashTask?.cancel()
         }
         .onChange(of: appModel.config.proxyMode) { newMode in
             if newMode == .followSystem {
@@ -361,8 +365,8 @@ struct ProxyConfigView: View {
 
                 PilotSegmentedControl(
                     options: [
-                        (L10n.t(zhHans: "手动配置", zhHant: "手動設定", en: "Manual", ru: "Вручную", lang), ProxyMode.manual),
-                        (L10n.t(zhHans: "跟随系统代理", zhHant: "跟隨系統代理", en: "macOS System", ru: "Системный", lang), ProxyMode.followSystem)
+                        (L10n.t(zhHans: "跟随系统代理", zhHant: "跟隨系統代理", en: "macOS System", ru: "Системный", lang), ProxyMode.followSystem),
+                        (L10n.t(zhHans: "手动配置", zhHant: "手動設定", en: "Manual", ru: "Вручную", lang), ProxyMode.manual)
                     ],
                     selection: $appModel.config.proxyMode
                 )
@@ -385,10 +389,11 @@ struct ProxyConfigView: View {
                         .lineLimit(1)
                         .truncationMode(.middle)
                         .textSelection(.enabled)
-                    Spacer(minLength: 0)
+                    Spacer(minLength: 4)
+                    cliCopyInlineButton
                 }
                 .padding(.horizontal, 8)
-                .padding(.vertical, 4.5)
+                .padding(.vertical, 4)
                 .background(
                     RoundedRectangle(cornerRadius: 6, style: .continuous)
                         .fill(Color.primary.opacity(0.035))
@@ -591,6 +596,64 @@ struct ProxyConfigView: View {
         }
     }
 
+    private var profileControlFill: Color {
+        colorScheme == .dark ? Color.white.opacity(0.09) : Color(NSColor.controlBackgroundColor)
+    }
+
+    private var profileControlStroke: Color {
+        Color.primary.opacity(colorScheme == .dark ? 0.22 : 0.16)
+    }
+
+    private var cliCopyInlineButton: some View {
+        Button {
+            copyCLIProxyCommand()
+            withAnimation(.easeInOut(duration: 0.15)) {
+                didCopyCLI = true
+            }
+            cliCopyFlashTask?.cancel()
+            cliCopyFlashTask = Task {
+                try? await Task.sleep(nanoseconds: 1_500_000_000)
+                guard !Task.isCancelled else { return }
+                withAnimation(.easeInOut(duration: 0.15)) {
+                    didCopyCLI = false
+                }
+            }
+        } label: {
+            HStack(spacing: 3) {
+                Image(systemName: didCopyCLI ? "checkmark" : "terminal")
+                    .font(.system(size: 9.5, weight: .semibold))
+                Text(
+                    didCopyCLI
+                        ? L10n.t(zhHans: "已复制", zhHant: "已複製", en: "Copied", ru: "Скопир.", lang)
+                        : L10n.t(zhHans: "复制 CLI", zhHant: "複製 CLI", en: "Copy CLI", ru: "Копир. CLI", lang)
+                )
+                .font(.caption2.weight(.medium))
+                .lineLimit(1)
+            }
+            .foregroundStyle(didCopyCLI ? Color.green : Color.secondary)
+            .padding(.horizontal, 6)
+            .padding(.vertical, 1.5)
+            .background(
+                RoundedRectangle(cornerRadius: 4, style: .continuous)
+                    .fill(didCopyCLI ? Color.green.opacity(0.12) : Color.primary.opacity(0.06))
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 4, style: .continuous)
+                    .strokeBorder(didCopyCLI ? Color.green.opacity(0.28) : Color.primary.opacity(0.10), lineWidth: 0.5)
+            )
+            .contentShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .fixedSize()
+        .help(L10n.t(
+            zhHans: "复制终端 export 环境变量命令（HTTP_PROXY / HTTPS_PROXY / ALL_PROXY / NO_PROXY）用于 agy CLI",
+            zhHant: "複製終端機 export 環境變數指令（HTTP_PROXY / HTTPS_PROXY / ALL_PROXY / NO_PROXY）用於 agy CLI",
+            en: "Copy terminal export env vars (HTTP_PROXY / HTTPS_PROXY / ALL_PROXY / NO_PROXY) for agy CLI",
+            ru: "Скопировать команду export (HTTP_PROXY / HTTPS_PROXY / ALL_PROXY / NO_PROXY) для agy CLI",
+            lang
+        ))
+    }
+
     private var proxyProfileBar: some View {
         configFieldRow(L10n.t(
             zhHans: "配置方案",
@@ -614,30 +677,33 @@ struct ProxyConfigView: View {
                         }
                     }
                 } label: {
-                    HStack(spacing: 4) {
+                    HStack(spacing: 6) {
                         Text(activeProfile?.name ?? "Default")
                             .font(.callout)
                             .foregroundStyle(.primary)
                             .lineLimit(1)
                             .truncationMode(.tail)
-                        Spacer(minLength: 2)
+                        Spacer(minLength: 4)
                         Image(systemName: "chevron.up.chevron.down")
-                            .font(.system(size: 9, weight: .semibold))
+                            .font(.system(size: 9.5, weight: .semibold))
                             .foregroundStyle(.secondary)
                     }
-                    .padding(.horizontal, 7)
+                    .padding(.horizontal, 8)
                     .frame(maxWidth: .infinity)
                     .frame(height: 22)
                     .background(
                         RoundedRectangle(cornerRadius: 5, style: .continuous)
-                            .fill(Color(NSColor.controlBackgroundColor).opacity(0.85))
+                            .fill(profileControlFill)
                     )
                     .overlay(
                         RoundedRectangle(cornerRadius: 5, style: .continuous)
-                            .strokeBorder(Color.primary.opacity(0.16), lineWidth: 0.75)
+                            .strokeBorder(profileControlStroke, lineWidth: 0.75)
                     )
+                    .contentShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
                 }
                 .menuStyle(.borderlessButton)
+                .menuIndicator(.hidden)
+                .frame(maxWidth: .infinity)
 
                 Button {
                     newProfileName = ""
@@ -645,10 +711,20 @@ struct ProxyConfigView: View {
                 } label: {
                     Image(systemName: "plus")
                         .font(.system(size: 10.5, weight: .semibold))
+                        .foregroundStyle(.primary)
                         .frame(width: 22, height: 22)
+                        .background(
+                            RoundedRectangle(cornerRadius: 5, style: .continuous)
+                                .fill(profileControlFill)
+                        )
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 5, style: .continuous)
+                                .strokeBorder(profileControlStroke, lineWidth: 0.75)
+                        )
+                        .contentShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
                 }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
+                .buttonStyle(.plain)
+                .fixedSize()
                 .help(L10n.t(
                     zhHans: "基于当前配置新建方案",
                     zhHant: "基於目前設定新增方案",
@@ -691,14 +767,21 @@ struct ProxyConfigView: View {
                 } label: {
                     Image(systemName: "ellipsis")
                         .font(.system(size: 10.5, weight: .semibold))
+                        .foregroundStyle(.primary)
                         .frame(width: 22, height: 22)
+                        .background(
+                            RoundedRectangle(cornerRadius: 5, style: .continuous)
+                                .fill(profileControlFill)
+                        )
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 5, style: .continuous)
+                                .strokeBorder(profileControlStroke, lineWidth: 0.75)
+                        )
+                        .contentShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
                 }
                 .menuStyle(.borderlessButton)
-                .frame(width: 24, height: 22)
-                .background(
-                    RoundedRectangle(cornerRadius: 5, style: .continuous)
-                        .fill(Color.primary.opacity(0.06))
-                )
+                .menuIndicator(.hidden)
+                .fixedSize()
                 .help(L10n.t(
                     zhHans: "重命名或删除配置方案",
                     zhHant: "重新命名或刪除設定方案",
@@ -1104,34 +1187,6 @@ struct ProxyConfigView: View {
                 }
 
                 Spacer(minLength: 6)
-
-                Button {
-                    copyCLIProxyCommand()
-                } label: {
-                    Label(
-                        L10n.t(
-                            zhHans: "复制 agy CLI 代理命令",
-                            zhHant: "複製 agy CLI 代理指令",
-                            en: "Copy CLI Proxy",
-                            ru: "Копировать CLI прокси",
-                            lang
-                        ),
-                        systemImage: "terminal"
-                    )
-                    .lineLimit(1)
-                }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
-                .help(L10n.t(
-                    zhHans: "复制 HTTP_PROXY / HTTPS_PROXY / ALL_PROXY / NO_PROXY 导出命令到剪贴板",
-                    zhHant: "複製 HTTP_PROXY / HTTPS_PROXY / ALL_PROXY / NO_PROXY 匯出指令到剪貼簿",
-                    en: "Copy export HTTP_PROXY / HTTPS_PROXY / ALL_PROXY / NO_PROXY command",
-                    ru: "Скопировать команду export для прокси в буфер обмена",
-                    lang
-                ))
-
-                Divider()
-                    .frame(height: 18)
 
                 if case .notInstalled = appModel.mcpPluginStatus {
                     Button(L10n.t("一键安装", "Install", lang)) {

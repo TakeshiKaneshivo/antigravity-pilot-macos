@@ -124,6 +124,19 @@ enum LoginItemManager {
         }
     }
 
+    static func compactBadgeText(for lang: AppLanguage) -> String {
+        switch SMAppService.mainApp.status {
+        case .enabled:
+            return L10n.t(zhHans: "开机自启", zhHant: "開機自啟", en: "Login On", ru: "Автозапуск", lang)
+        case .requiresApproval:
+            return L10n.t(zhHans: "待系统允许", zhHant: "待系統允許", en: "Approval Needed", ru: "Нужно разреш.", lang)
+        case .notRegistered, .notFound:
+            return L10n.t(zhHans: "自启未开", zhHant: "自啟未開", en: "Login Off", ru: "Автозап. выкл.", lang)
+        @unknown default:
+            return L10n.t(zhHans: "自启未开", zhHant: "自啟未開", en: "Login Off", ru: "Автозап. выкл.", lang)
+        }
+    }
+
     static func setEnabled(_ enabled: Bool) throws {
         if enabled {
             if SMAppService.mainApp.status != .enabled {
