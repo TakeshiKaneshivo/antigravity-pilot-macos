@@ -1,16 +1,60 @@
+import AppKit
 import SwiftUI
+
+private enum StepFilterMode: String, CaseIterable, Identifiable {
+    case all
+    case anomalyOrRetry
+    case lowCache
+    case over200k
+
+    var id: String { rawValue }
+
+    func localizedTitle(_ lang: AppLanguage) -> String {
+        switch self {
+        case .all:
+            return L10n.t(zhHans: "全部", zhHant: "全部", en: "All", ru: "Все", lang)
+        case .anomalyOrRetry:
+            return L10n.t(zhHans: "异常/重试", zhHant: "異常/重試", en: "Anomaly/Retry", ru: "Сбои/Повт.", lang)
+        case .lowCache:
+            return L10n.t(zhHans: "低缓存 <50%", zhHant: "低快取 <50%", en: "Low Cache <50%", ru: "Кэш <50%", lang)
+        case .over200k:
+            return ">200K"
+        }
+    }
+
+    func matches(_ step: SessionStepItem) -> Bool {
+        switch self {
+        case .all:
+            return true
+        case .anomalyOrRetry:
+            return step.anomalyKind != nil || step.retryCount > 0
+        case .lowCache:
+            guard step.activeContextTokens > 0 else { return false }
+            return (Double(step.cacheReadTokens) / Double(step.activeContextTokens)) < 0.50
+        case .over200k:
+            return step.activeContextTokens > 200_000
+        }
+    }
+}
 
 struct MonitorDashboardView: View {
     @Environment(\.appLanguage) private var lang
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.chartPalette) private var chartPalettePreset
+    @Environment(\.privacyMaskEnabled) private var envPrivacyMaskEnabled
     @ObservedObject var appModel: AppModel
     @ObservedObject var monitorStore: MonitorStore
 
     @State private var expandedPoolIds: Set<String> = []
     @State private var isBreakdownExpanded = false
+    @State private var isModelTracesExpanded = false
     @State private var isStepsExpanded = false
     @State private var showAllSteps = false
+    @State private var stepFilterMode: StepFilterMode = .all
+
+    private var isPrivacyMasked: Bool {
+        appModel.config.privacyMaskEnabled || envPrivacyMaskEnabled
+    }
 
     var body: some View {
         ScrollView {
@@ -91,12 +135,49 @@ struct MonitorDashboardView: View {
             Spacer()
 
             if let profile = monitorStore.userProfile, !profile.email.isEmpty {
+                let displayEmail = isPrivacyMasked ? PrivacyMasker.maskEmail(profile.email) : profile.email
                 PilotStatusPill(
-                    text: "\(profile.email) · \(profile.tierName)",
+                    text: "\(displayEmail) · \(profile.tierName)",
                     color: .teal,
                     showDot: false
                 )
+                .contextMenu {
+                    Button {
+                        NSPasteboard.general.clearContents()
+                        NSPasteboard.general.setString(profile.email, forType: .string)
+                    } label: {
+                        Label(
+                            L10n.t(
+                                zhHans: "复制原始邮箱",
+                                zhHant: "複製原始信箱",
+                                en: "Copy Unmasked Email",
+                                ru: "Скопировать email",
+                                lang
+                            ),
+                            systemImage: "doc.on.doc"
+                        )
+                    }
+                }
             }
+
+            Button {
+                appModel.config.privacyMaskEnabled.toggle()
+                appModel.savePreferencesOnly()
+            } label: {
+                Image(systemName: isPrivacyMasked ? "eye.slash.fill" : "eye")
+                    .font(.caption)
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+            .tint(isPrivacyMasked ? .accentColor : nil)
+            .keyboardShortcut("m", modifiers: [.command, .shift])
+            .help(L10n.t(
+                zhHans: "切换隐私脱敏 (⌘⇧M)",
+                zhHant: "切換隱私遮罩 (⌘⇧M)",
+                en: "Toggle privacy mask (⌘⇧M)",
+                ru: "Маскировка данных (⌘⇧M)",
+                lang
+            ))
 
             Button {
                 monitorStore.refreshLive(force: true)
@@ -149,26 +230,41 @@ struct MonitorDashboardView: View {
 
     private func sessionPickerTitle(_ session: SessionSummary) -> String {
         let runningDot = session.isRunning ? "● " : ""
+        let displayTitle = isPrivacyMasked ? PrivacyMasker.maskSessionTitle(session.title) : session.title
         if session.isSubagent {
             let role = session.agentRole ?? L10n.t(zhHans: "子代理", zhHant: "子代理", en: "Subagent", ru: "Субагент", lang)
             let isShortFallback = session.title.caseInsensitiveCompare(String(session.id.prefix(8))) == .orderedSame
             if isShortFallback && session.agentRole != nil {
                 return "\(runningDot)↳ \(role)"
             }
-            return "\(runningDot)↳ [\(role)] \(session.title)"
+            return "\(runningDot)↳ [\(role)] \(displayTitle)"
         }
         if let ws = session.workspaceName, !ws.isEmpty {
-            return "\(runningDot)[\(ws)] \(session.title)"
+            let displayWs = isPrivacyMasked ? PrivacyMasker.maskProject(ws) : ws
+            return "\(runningDot)[\(displayWs)] \(displayTitle)"
         }
-        return "\(runningDot)\(session.title)"
+        return "\(runningDot)\(displayTitle)"
     }
 
     private var contextCard: some View {
         PilotCard(padding: 15) {
             VStack(alignment: .leading, spacing: 12) {
-                HStack {
+                HStack(spacing: 8) {
                     Label(L10n.t("当前会话上下文", "Active Session Context", lang), systemImage: "cpu")
                         .font(.subheadline.weight(.semibold))
+                    if let ctx = monitorStore.activeContext, ctx.compactionCount > 0 {
+                        PilotStatusPill(
+                            text: L10n.t(
+                                zhHans: "压缩 ×\(ctx.compactionCount)",
+                                zhHant: "壓縮 ×\(ctx.compactionCount)",
+                                en: "Compact ×\(ctx.compactionCount)",
+                                ru: "Сжатие ×\(ctx.compactionCount)",
+                                lang
+                            ),
+                            color: .purple,
+                            showDot: false
+                        )
+                    }
                     Spacer()
                     if !monitorStore.sessions.isEmpty {
                         let topSessions = Array(monitorStore.sessions.prefix(16))
@@ -183,7 +279,8 @@ struct MonitorDashboardView: View {
                         let autoTitle: String = {
                             let base = L10n.t("自动（最新会话）", "Auto (Latest)", lang)
                             if let first = monitorStore.sessions.first {
-                                return "\(base) · \(first.title)"
+                                let firstTitle = isPrivacyMasked ? PrivacyMasker.maskSessionTitle(first.title) : first.title
+                                return "\(base) · \(firstTitle)"
                             }
                             return base
                         }()
@@ -208,6 +305,7 @@ struct MonitorDashboardView: View {
                 }
 
                 if let ctx = monitorStore.activeContext {
+                    let displayContextTitle = isPrivacyMasked ? PrivacyMasker.maskSessionTitle(ctx.title) : ctx.title
                     HStack(spacing: 16) {
                         PilotRingGauge(
                             fraction: ctx.usageFraction,
@@ -220,6 +318,7 @@ struct MonitorDashboardView: View {
                             HStack {
                                 Text(ctx.modelDisplayName)
                                     .font(.callout.weight(.semibold))
+                                    .help(displayContextTitle)
                                 Spacer()
                                 Text("\(TokenFormatting.compactTokens(ctx.activeContextTokens)) / \(TokenFormatting.compactTokens(ctx.contextLimitTokens))")
                                     .font(.system(.callout, design: .rounded).weight(.semibold))
@@ -234,6 +333,7 @@ struct MonitorDashboardView: View {
                                 ZStack(alignment: .leading) {
                                     Capsule()
                                         .fill(Color.primary.opacity(0.08))
+                                        .frame(height: 8)
                                     HStack(spacing: 1.5) {
                                         if cacheW > 0 {
                                             Rectangle()
@@ -246,10 +346,31 @@ struct MonitorDashboardView: View {
                                                 .frame(width: inputW)
                                         }
                                     }
+                                    .frame(height: 8)
                                     .clipShape(Capsule())
+
+                                    if ctx.contextLimitTokens > 200_000 {
+                                        let ratio = CGFloat(200_000) / CGFloat(ctx.contextLimitTokens)
+                                        let markerX = min(max(0, geo.size.width * ratio), max(0, geo.size.width - 1))
+                                        Color.clear
+                                            .frame(width: 9, height: 12)
+                                            .overlay(
+                                                Rectangle()
+                                                    .fill(Color.primary.opacity(0.65))
+                                                    .frame(width: 1, height: 12)
+                                            )
+                                            .offset(x: markerX - 4)
+                                            .help(L10n.t(
+                                                zhHans: "200K 长上下文阶梯计价分界线（超过 200K 后部分模型触发高阶费率，可用 /compact 压缩）",
+                                                zhHant: "200K 長上下文階梯計價分界線（超過 200K 後部分模型觸發高階費率，可用 /compact 壓縮）",
+                                                en: "200K long-context tiered pricing line (higher rates may apply above 200K; use /compact)",
+                                                ru: "Порог 200K длинного контекста (выше возможен повышенный тариф; используйте /compact)",
+                                                lang
+                                            ))
+                                    }
                                 }
                             }
-                            .frame(height: 8)
+                            .frame(height: 12)
 
                             HStack(spacing: 12) {
                                 legendDot(
@@ -344,6 +465,9 @@ struct MonitorDashboardView: View {
                     if !ctx.contextBreakdown.isEmpty {
                         contextBreakdownSection(ctx.contextBreakdown)
                     }
+                    if ctx.modelTraces.count >= 2 {
+                        modelTracesSection(ctx.modelTraces)
+                    }
                 } else {
                     Text(L10n.t("当前选定会话暂无模型调用记录。", "No model usage recorded in the selected session.", lang))
                         .font(.caption)
@@ -422,6 +546,101 @@ struct MonitorDashboardView: View {
                     }
                 }
                 .padding(.top, 2)
+            }
+        }
+        .padding(.top, 2)
+    }
+
+    private func modelTracesSection(_ traces: [SessionModelUsageTrace]) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 6) {
+                Button {
+                    withAnimation(.easeInOut(duration: 0.16)) {
+                        isModelTracesExpanded.toggle()
+                    }
+                } label: {
+                    HStack(spacing: 5) {
+                        Image(systemName: isModelTracesExpanded ? "chevron.down" : "chevron.right")
+                            .font(.system(size: 9, weight: .semibold))
+                        Text(L10n.t(
+                            zhHans: "曾用模型 (\(traces.count))",
+                            zhHant: "曾用模型 (\(traces.count))",
+                            en: "Models Used (\(traces.count))",
+                            ru: "Модели (\(traces.count))",
+                            lang
+                        ))
+                        .font(.caption2.weight(.semibold))
+                    }
+                    .foregroundStyle(.secondary)
+                }
+                .buttonStyle(.plain)
+
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 5) {
+                        ForEach(traces) { trace in
+                            let peakStr = TokenFormatting.compactTokensShort(trace.peakContextTokens)
+                            let chipText = L10n.t(
+                                zhHans: "\(trace.modelDisplayName) (\(trace.stepCount)步·峰\(peakStr))",
+                                zhHant: "\(trace.modelDisplayName) (\(trace.stepCount)步·峰\(peakStr))",
+                                en: "\(trace.modelDisplayName) (\(trace.stepCount)·pk \(peakStr))",
+                                ru: "\(trace.modelDisplayName) (\(trace.stepCount)·пик \(peakStr))",
+                                lang
+                            )
+                            Text(chipText)
+                                .font(.system(size: 10, weight: .medium, design: .rounded))
+                                .monospacedDigit()
+                                .foregroundStyle(.secondary)
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 2)
+                                .background(Capsule().fill(Color.primary.opacity(0.06)))
+                                .lineLimit(1)
+                        }
+                    }
+                }
+            }
+
+            if isModelTracesExpanded {
+                PilotRecessedBox(padding: 8) {
+                    VStack(spacing: 4) {
+                        ForEach(traces) { trace in
+                            HStack(spacing: 8) {
+                                Text(trace.modelDisplayName)
+                                    .font(.caption2.weight(.medium))
+                                    .lineLimit(1)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+
+                                Text(L10n.t(
+                                    zhHans: "\(trace.stepCount) 步",
+                                    zhHant: "\(trace.stepCount) 步",
+                                    en: "\(trace.stepCount) steps",
+                                    ru: "\(trace.stepCount) шаг.",
+                                    lang
+                                ))
+                                .font(.system(.caption2, design: .rounded))
+                                .monospacedDigit()
+                                .foregroundStyle(.secondary)
+                                .frame(width: 56, alignment: .trailing)
+
+                                Text(L10n.t(
+                                    zhHans: "峰 \(TokenFormatting.compactTokensShort(trace.peakContextTokens))",
+                                    zhHant: "峰 \(TokenFormatting.compactTokensShort(trace.peakContextTokens))",
+                                    en: "Peak \(TokenFormatting.compactTokensShort(trace.peakContextTokens))",
+                                    ru: "Пик \(TokenFormatting.compactTokensShort(trace.peakContextTokens))",
+                                    lang
+                                ))
+                                .font(.system(.caption2, design: .rounded))
+                                .monospacedDigit()
+                                .foregroundStyle(.secondary)
+                                .frame(width: 76, alignment: .trailing)
+
+                                Text(TokenFormatting.usd(trace.estimatedCostUSD))
+                                    .font(.system(.caption2, design: .rounded).weight(.semibold))
+                                    .monospacedDigit()
+                                    .frame(width: 56, alignment: .trailing)
+                            }
+                        }
+                    }
+                }
             }
         }
         .padding(.top, 2)
@@ -606,7 +825,8 @@ struct MonitorDashboardView: View {
     }
 
     private func stepsCard(_ ctx: SessionContextSnapshot) -> some View {
-        let visibleSteps = showAllSteps ? ctx.recentSteps : Array(ctx.recentSteps.prefix(20))
+        let filteredSteps = ctx.recentSteps.filter { stepFilterMode.matches($0) }
+        let visibleSteps = showAllSteps ? filteredSteps : Array(filteredSteps.prefix(20))
         let avgText = ctx.sessionAvgTokensPerSecond.map { String(format: "%.1f tok/s", $0) } ?? "--"
 
         return PilotCard(padding: 13) {
@@ -653,6 +873,35 @@ struct MonitorDashboardView: View {
                 .buttonStyle(.plain)
 
                 if isStepsExpanded {
+                    HStack(spacing: 6) {
+                        ForEach(StepFilterMode.allCases) { mode in
+                            let matchCount = ctx.recentSteps.filter { mode.matches($0) }.count
+                            let isSelected = stepFilterMode == mode
+                            Button {
+                                stepFilterMode = mode
+                                showAllSteps = false
+                            } label: {
+                                Text("\(mode.localizedTitle(lang)) (\(matchCount))")
+                                    .font(.system(size: 10.5, weight: isSelected ? .semibold : .medium, design: .rounded))
+                                    .monospacedDigit()
+                                    .foregroundStyle(isSelected ? Color.accentColor : .secondary)
+                                    .padding(.horizontal, 8)
+                                    .padding(.vertical, 3)
+                                    .background(
+                                        Capsule().fill(isSelected ? Color.accentColor.opacity(0.14) : Color.primary.opacity(0.05))
+                                    )
+                                    .overlay(
+                                        Capsule().strokeBorder(
+                                            isSelected ? Color.accentColor.opacity(0.35) : Color.primary.opacity(0.08),
+                                            lineWidth: 0.75
+                                        )
+                                    )
+                            }
+                            .buttonStyle(.plain)
+                        }
+                        Spacer()
+                    }
+
                     VStack(spacing: 4) {
                         HStack(spacing: 6) {
                             Text("#").frame(width: 28, alignment: .leading)
@@ -668,19 +917,32 @@ struct MonitorDashboardView: View {
 
                         Divider()
 
-                        ForEach(visibleSteps) { step in
-                            stepRow(step)
+                        if visibleSteps.isEmpty {
+                            Text(L10n.t(
+                                zhHans: "当前筛选条件下暂无匹配步骤。",
+                                zhHant: "目前篩選條件下暫無相符步驟。",
+                                en: "No steps match the selected filter.",
+                                ru: "Нет шагов по выбранному фильтру.",
+                                lang
+                            ))
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                            .padding(.vertical, 8)
+                        } else {
+                            ForEach(visibleSteps) { step in
+                                stepRow(step)
+                            }
                         }
 
-                        if ctx.recentSteps.count > 20 && !showAllSteps {
+                        if filteredSteps.count > 20 && !showAllSteps {
                             Button {
                                 showAllSteps = true
                             } label: {
                                 Text(L10n.t(
-                                    zhHans: "显示全部最近 \(ctx.recentSteps.count) 步",
-                                    zhHant: "顯示全部最近 \(ctx.recentSteps.count) 步",
-                                    en: "Show all \(ctx.recentSteps.count) recent steps",
-                                    ru: "Показать все \(ctx.recentSteps.count) шагов",
+                                    zhHans: "显示全部 \(filteredSteps.count) 步",
+                                    zhHant: "顯示全部 \(filteredSteps.count) 步",
+                                    en: "Show all \(filteredSteps.count) steps",
+                                    ru: "Показать все \(filteredSteps.count) шагов",
                                     lang
                                 ))
                                 .font(.caption2)

@@ -5,6 +5,7 @@ enum UsageBreakdownDimension: String, CaseIterable, Identifiable {
     case model
     case project
     case session
+    case tool
 
     var id: String { rawValue }
 
@@ -16,6 +17,24 @@ enum UsageBreakdownDimension: String, CaseIterable, Identifiable {
             return L10n.t(zhHans: "按项目", zhHant: "按專案", en: "By Project", ru: "Проекты", lang)
         case .session:
             return L10n.t(zhHans: "按会话", zhHant: "按工作階段", en: "By Session", ru: "Сессии", lang)
+        case .tool:
+            return L10n.t(zhHans: "按工具", zhHant: "按工具", en: "By Tool", ru: "Инстр.", lang)
+        }
+    }
+}
+
+private enum DailyChartMode: String, CaseIterable, Identifiable {
+    case daily
+    case hourly
+
+    var id: String { rawValue }
+
+    func localizedTitle(_ lang: AppLanguage) -> String {
+        switch self {
+        case .daily:
+            return L10n.t(zhHans: "每日趋势", zhHant: "每日趨勢", en: "Daily", ru: "По дням", lang)
+        case .hourly:
+            return L10n.t(zhHans: "24h 节律", zhHant: "24h 節律", en: "24h Rhythm", ru: "24ч ритм", lang)
         }
     }
 }
@@ -73,17 +92,78 @@ struct UsageHeatmapView: View {
     @Environment(\.appLanguage) private var lang
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.chartPalette) private var chartPalettePreset
+    @Environment(\.privacyMaskEnabled) private var envPrivacyMaskEnabled
+    @ObservedObject var appModel: AppModel
     @ObservedObject var monitorStore: MonitorStore
 
     @State private var selectedPeriod: UsagePeriod = .days30
+    @State private var cycleScope: UsageCycleScope = .period(.days30)
+    @State private var sourceFilter: UsageSourceFilter = .all
+    @State private var dailyChartMode: DailyChartMode = .daily
     @State private var breakdownDimension: UsageBreakdownDimension = .model
     @State private var breakdownSort: UsageBreakdownSort = .cost
     @State private var hoveredBreakdownId: String?
     @State private var selectedDateKey: String?
     @State private var chartHoverDateKey: String?
+    @State private var chartHoverHour: Int?
+    @State private var selectedProjectDrilldownKey: String?
+    @State private var showQuotaEstimatePopover = false
+
+    private var isPrivacyMasked: Bool {
+        appModel.config.privacyMaskEnabled || envPrivacyMaskEnabled
+    }
 
     private var chartPalette: [Color] {
         PilotMorandiPalette.chartSeries(preset: chartPalettePreset, colorScheme: colorScheme)
+    }
+
+    private var sourceScopedHistory: UsageHistorySnapshot {
+        monitorStore.usageHistory.filtered(by: sourceFilter)
+    }
+
+    private var activeHistory: UsageHistorySnapshot {
+        switch cycleScope {
+        case .period:
+            return sourceScopedHistory
+        case .quota5h(let start, let end), .quotaWeekly(let start, let end):
+            return monitorStore.usageHistory.quotaWindowSummary(start: start, end: end, source: sourceFilter)
+        }
+    }
+
+    private var activePeriodKey: UsagePeriod {
+        switch cycleScope {
+        case .period(let p):
+            return p
+        case .quota5h, .quotaWeekly:
+            return .all
+        }
+    }
+
+    private var isQuotaCycleActive: Bool {
+        switch cycleScope {
+        case .period:
+            return false
+        case .quota5h, .quotaWeekly:
+            return true
+        }
+    }
+
+    private var liveFiveHourWindow: (start: Date, end: Date)? {
+        let buckets = monitorStore.quotaPools.flatMap(\.buckets).filter { $0.windowKind == .fiveHour && $0.resetTime != nil }
+        guard let best = buckets.min(by: { $0.remainingFraction < $1.remainingFraction }),
+              let end = best.resetTime else {
+            return nil
+        }
+        return (end.addingTimeInterval(-5 * 3600), end)
+    }
+
+    private var liveWeeklyWindow: (start: Date, end: Date)? {
+        let buckets = monitorStore.quotaPools.flatMap(\.buckets).filter { $0.windowKind == .weekly && $0.resetTime != nil }
+        guard let best = buckets.min(by: { $0.remainingFraction < $1.remainingFraction }),
+              let end = best.resetTime else {
+            return nil
+        }
+        return (end.addingTimeInterval(-7 * 86400), end)
     }
 
     var body: some View {
@@ -108,20 +188,28 @@ struct UsageHeatmapView: View {
     }
 
     private var currentTotal: DailyUsageBucket {
-        monitorStore.usageHistory.totalsByPeriod[selectedPeriod]
+        activeHistory.totalsByPeriod[activePeriodKey]
             ?? DailyUsageBucket(dateKey: "", inputTokens: 0, cacheReadTokens: 0, outputTokens: 0, requestCount: 0, estimatedCostUSD: 0, cacheSavingsUSD: 0)
     }
 
     private var currentModels: [ModelUsageSummary] {
-        monitorStore.usageHistory.modelSummariesByPeriod[selectedPeriod] ?? []
+        activeHistory.modelSummariesByPeriod[activePeriodKey] ?? []
     }
 
     private var currentProjects: [ProjectUsageSummary] {
-        monitorStore.usageHistory.projectSummariesByPeriod[selectedPeriod] ?? []
+        activeHistory.projectSummariesByPeriod[activePeriodKey] ?? []
     }
 
     private var currentSessions: [SessionUsageSummary] {
-        monitorStore.usageHistory.sessionSummariesByPeriod[selectedPeriod] ?? []
+        activeHistory.sessionSummariesByPeriod[activePeriodKey] ?? []
+    }
+
+    private var currentTools: [ToolUsageSummary] {
+        activeHistory.toolSummariesByPeriod[activePeriodKey] ?? []
+    }
+
+    private var currentHourlyBuckets: [HourlyUsageBucket] {
+        activeHistory.hourlyBucketsByPeriod[activePeriodKey] ?? []
     }
 
     private var displayedModelEntries: [BreakdownChartEntry] {
@@ -141,17 +229,26 @@ struct UsageHeatmapView: View {
         return collapseTop5(sortEntries(items))
     }
 
+    private func maskedProjectName(_ rawName: String, projectKey: String) -> String {
+        if projectKey == "__unassigned__" {
+            return L10n.t(
+                zhHans: "未绑定工作区",
+                zhHant: "未綁定工作區",
+                en: "Unassigned Workspace",
+                ru: "Без проекта",
+                lang
+            )
+        }
+        return isPrivacyMasked ? PrivacyMasker.maskProject(rawName) : rawName
+    }
+
+    private func maskedSessionTitle(_ rawTitle: String) -> String {
+        isPrivacyMasked ? PrivacyMasker.maskSessionTitle(rawTitle) : rawTitle
+    }
+
     private var displayedProjectEntries: [BreakdownChartEntry] {
         let items = currentProjects.map { p in
-            let name = p.projectKey == "__unassigned__"
-                ? L10n.t(
-                    zhHans: "未绑定工作区",
-                    zhHant: "未綁定工作區",
-                    en: "Unassigned Workspace",
-                    ru: "Без проекта",
-                    lang
-                )
-                : p.displayName
+            let name = maskedProjectName(p.displayName, projectKey: p.projectKey)
             return BreakdownChartEntry(
                 id: p.projectKey,
                 displayName: name,
@@ -219,39 +316,269 @@ struct UsageHeatmapView: View {
         return top5 + [others]
     }
 
-    private var headerControls: some View {
-        let hist = monitorStore.usageHistory
-        let archiveText: String = {
-            if hist.cliArchiveCount > 0 {
-                return "App \(hist.desktopArchiveCount) · CLI \(hist.cliArchiveCount)"
-            }
-            return L10n.t(
-                zhHans: "已扫描 \(hist.scannedFilesCount) 个归档",
-                zhHant: "已掃描 \(hist.scannedFilesCount) 個歸檔",
-                en: "\(hist.scannedFilesCount) archives scanned",
-                ru: "Логи: \(hist.scannedFilesCount)",
-                lang
-            )
-        }()
+    private func compactPeriodLabel(_ period: UsagePeriod) -> String {
+        switch period {
+        case .today:
+            return L10n.t(zhHans: "今日", zhHant: "今日", en: "Today", ru: "Сег.", lang)
+        case .days7:
+            return L10n.t(zhHans: "7天", zhHant: "7天", en: "7D", ru: "7д", lang)
+        case .days30:
+            return L10n.t(zhHans: "30天", zhHant: "30天", en: "30D", ru: "30д", lang)
+        case .all:
+            return L10n.t(zhHans: "全部", zhHant: "全部", en: "All", ru: "Все", lang)
+        }
+    }
 
-        return HStack(spacing: 8) {
-            Picker("", selection: $selectedPeriod) {
+    private var activeCycleTitle: String {
+        switch cycleScope {
+        case .period(let p):
+            return p.localizedTitle(lang)
+        case .quota5h:
+            return L10n.t(zhHans: "5h 周期", zhHant: "5h 週期", en: "5h Cycle", ru: "Цикл 5ч", lang)
+        case .quotaWeekly:
+            return L10n.t(zhHans: "每周周期", zhHant: "每週週期", en: "Weekly", ru: "Неделя", lang)
+        }
+    }
+
+    private func archiveCount(for filter: UsageSourceFilter) -> Int {
+        let hist = monitorStore.usageHistory
+        switch filter {
+        case .all:
+            return max(hist.scannedFilesCount, hist.desktopArchiveCount + hist.cliArchiveCount + hist.geminiCLIArchiveCount)
+        case .desktop:
+            return hist.desktopArchiveCount
+        case .cli:
+            return hist.cliArchiveCount
+        case .geminiCLI:
+            return hist.geminiCLIArchiveCount
+        }
+    }
+
+    private func sourceMenuTitle(_ filter: UsageSourceFilter) -> String {
+        switch filter {
+        case .all:
+            return L10n.t(zhHans: "全部来源", zhHant: "全部來源", en: "All Sources", ru: "Все источники", lang)
+        case .desktop:
+            return "Desktop"
+        case .cli:
+            return "agy CLI"
+        case .geminiCLI:
+            return "Gemini CLI"
+        }
+    }
+
+    private func sourcePillTitle(_ filter: UsageSourceFilter) -> String {
+        let c = archiveCount(for: filter)
+        switch filter {
+        case .all:
+            return L10n.t(zhHans: "全部来源 (\(c))", zhHant: "全部來源 (\(c))", en: "All (\(c))", ru: "Все (\(c))", lang)
+        case .desktop:
+            return "Desktop (\(c))"
+        case .cli:
+            return "agy CLI (\(c))"
+        case .geminiCLI:
+            return "Gemini CLI (\(c))"
+        }
+    }
+
+    private var headerControls: some View {
+        let periodBinding = Binding<UsagePeriod?>(
+            get: {
+                if case .period(let p) = cycleScope { return p }
+                return nil
+            },
+            set: { newPeriod in
+                if let p = newPeriod {
+                    selectedPeriod = p
+                    cycleScope = .period(p)
+                }
+            }
+        )
+        let quotaMenuLabel: String = {
+            switch cycleScope {
+            case .period:
+                return L10n.t(zhHans: "配额周期", zhHant: "配額週期", en: "Quota Cycle", ru: "Цикл квот", lang)
+            case .quota5h:
+                return L10n.t(zhHans: "5h 周期", zhHant: "5h 週期", en: "5h Cycle", ru: "5ч цикл", lang)
+            case .quotaWeekly:
+                return L10n.t(zhHans: "每周周期", zhHant: "每週週期", en: "Weekly", ru: "Неделя", lang)
+            }
+        }()
+        let quotaTint: Color = isQuotaCycleActive ? .accentColor : .secondary
+
+        return HStack(spacing: 6) {
+            Picker("", selection: periodBinding) {
                 ForEach(UsagePeriod.allCases) { period in
-                    Text(period.localizedTitle(lang)).tag(period)
+                    Text(compactPeriodLabel(period)).tag(Optional(period))
                 }
             }
             .labelsHidden()
             .pickerStyle(.segmented)
-            .frame(width: 270)
+            .controlSize(.small)
+            .frame(width: 224)
 
-            Spacer()
+            HStack(spacing: 3) {
+                Menu {
+                    Button {
+                        if let w = liveFiveHourWindow {
+                            cycleScope = .quota5h(windowStart: w.start, windowEnd: w.end)
+                        }
+                    } label: {
+                        HStack {
+                            Text(L10n.t(zhHans: "当前 5h 周期", zhHant: "目前 5h 週期", en: "Current 5h Cycle", ru: "Текущий 5ч цикл", lang))
+                            if case .quota5h = cycleScope {
+                                Image(systemName: "checkmark")
+                            }
+                        }
+                    }
+                    .disabled(liveFiveHourWindow == nil)
 
-            PilotStatusPill(
-                text: archiveText,
-                color: .secondary,
-                showDot: false,
-                systemImage: "doc.text.magnifyingglass"
+                    Button {
+                        if let w = liveWeeklyWindow {
+                            cycleScope = .quotaWeekly(windowStart: w.start, windowEnd: w.end)
+                        }
+                    } label: {
+                        HStack {
+                            Text(L10n.t(zhHans: "当前每周周期", zhHant: "目前每週週期", en: "Current Weekly Cycle", ru: "Текущий нед. цикл", lang))
+                            if case .quotaWeekly = cycleScope {
+                                Image(systemName: "checkmark")
+                            }
+                        }
+                    }
+                    .disabled(liveWeeklyWindow == nil)
+
+                    Divider()
+
+                    Button {
+                        showQuotaEstimatePopover = true
+                    } label: {
+                        Label(
+                            L10n.t(
+                                zhHans: "100% 满额等效估算…",
+                                zhHant: "100% 滿額等效估算…",
+                                en: "100% Full Quota Estimate…",
+                                ru: "Оценка 100% квоты…",
+                                lang
+                            ),
+                            systemImage: "gauge.with.dots.needle.67percent"
+                        )
+                    }
+
+                    if isQuotaCycleActive {
+                        Divider()
+                        Button {
+                            cycleScope = .period(selectedPeriod)
+                        } label: {
+                            Label(
+                                L10n.t(zhHans: "退出周期筛选", zhHant: "退出週期篩選", en: "Clear Quota Cycle", ru: "Сбросить цикл", lang),
+                                systemImage: "xmark.circle"
+                            )
+                        }
+                    }
+                } label: {
+                    HStack(spacing: 3) {
+                        Text(quotaMenuLabel)
+                            .font(.caption.weight(.medium))
+                            .lineLimit(1)
+                        Image(systemName: "chevron.down")
+                            .font(.system(size: 8.5, weight: .semibold))
+                    }
+                    .foregroundStyle(quotaTint)
+                }
+                .menuStyle(.borderlessButton)
+                .menuIndicator(.hidden)
+                .fixedSize()
+
+                if isQuotaCycleActive {
+                    Button {
+                        cycleScope = .period(selectedPeriod)
+                    } label: {
+                        Image(systemName: "xmark.circle.fill")
+                            .font(.system(size: 10.5))
+                            .foregroundStyle(Color.accentColor.opacity(0.85))
+                    }
+                    .buttonStyle(.plain)
+                    .help(L10n.t(zhHans: "退出配额周期筛选", zhHant: "退出配額週期篩選", en: "Exit quota cycle filter", ru: "Сбросить фильтр цикла", lang))
+                }
+            }
+            .padding(.horizontal, 8)
+            .padding(.vertical, 3.5)
+            .background(Capsule().fill(quotaTint.opacity(isQuotaCycleActive ? 0.14 : 0.08)))
+            .overlay(
+                Capsule()
+                    .strokeBorder(quotaTint.opacity(isQuotaCycleActive ? 0.30 : 0.18), lineWidth: 1)
             )
+            .popover(isPresented: $showQuotaEstimatePopover, arrowEdge: .bottom) {
+                quotaEstimatePopover
+            }
+
+            Spacer(minLength: 4)
+
+            Menu {
+                ForEach(UsageSourceFilter.allCases) { filter in
+                    Button {
+                        sourceFilter = filter
+                    } label: {
+                        HStack {
+                            Text("\(sourceMenuTitle(filter)) (\(archiveCount(for: filter)))")
+                            if sourceFilter == filter {
+                                Image(systemName: "checkmark")
+                            }
+                        }
+                    }
+                }
+            } label: {
+                HStack(spacing: 4) {
+                    Image(systemName: "doc.text.magnifyingglass")
+                        .font(.caption2.weight(.semibold))
+                    Text(sourcePillTitle(sourceFilter))
+                        .font(.caption.weight(.medium))
+                        .fontDesign(.rounded)
+                        .monospacedDigit()
+                        .lineLimit(1)
+                    Image(systemName: "chevron.down")
+                        .font(.system(size: 8.5, weight: .semibold))
+                }
+                .foregroundStyle(sourceFilter == .all ? Color.secondary : Color.accentColor)
+                .padding(.horizontal, 8)
+                .padding(.vertical, 3.5)
+                .background(
+                    Capsule().fill((sourceFilter == .all ? Color.secondary : Color.accentColor).opacity(0.11))
+                )
+                .overlay(
+                    Capsule()
+                        .strokeBorder((sourceFilter == .all ? Color.secondary : Color.accentColor).opacity(0.24), lineWidth: 1)
+                )
+            }
+            .menuStyle(.borderlessButton)
+            .menuIndicator(.hidden)
+            .fixedSize()
+            .help(L10n.t(
+                zhHans: "按日志来源筛选用量",
+                zhHant: "按日誌來源篩選用量",
+                en: "Filter usage by client source",
+                ru: "Фильтр по источнику",
+                lang
+            ))
+
+            Button {
+                appModel.config.privacyMaskEnabled.toggle()
+                appModel.savePreferencesOnly()
+            } label: {
+                Image(systemName: isPrivacyMasked ? "eye.slash.fill" : "eye")
+                    .font(.caption)
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+            .tint(isPrivacyMasked ? .accentColor : nil)
+            .keyboardShortcut("m", modifiers: [.command, .shift])
+            .help(L10n.t(
+                zhHans: "切换隐私脱敏 (⌘⇧M)",
+                zhHant: "切換隱私遮罩 (⌘⇧M)",
+                en: "Toggle privacy mask (⌘⇧M)",
+                ru: "Маскировка данных (⌘⇧M)",
+                lang
+            ))
 
             Button {
                 monitorStore.refreshHistory()
@@ -265,6 +592,157 @@ struct UsageHeatmapView: View {
             .disabled(monitorStore.isRefreshingHistory)
             .help(L10n.t("重新扫描会话用量", "Rescan session transcripts", lang))
         }
+    }
+
+    @ViewBuilder
+    private var quotaEstimatePopover: some View {
+        let estimates = monitorStore.usageHistory.estimateQuotaValues(
+            pools: monitorStore.quotaPools,
+            source: sourceFilter
+        )
+
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 6) {
+                Image(systemName: "gauge.with.dots.needle.67percent")
+                    .foregroundStyle(Color.accentColor)
+                Text(L10n.t(
+                    zhHans: "100% 满额等效 API 价值估算",
+                    zhHant: "100% 滿額等效 API 價值估算",
+                    en: "100% Full Quota Equivalent Value",
+                    ru: "Эквивалент 100% квоты по API",
+                    lang
+                ))
+                .font(.subheadline.weight(.semibold))
+                Spacer()
+                Text(sourceMenuTitle(sourceFilter))
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+            }
+
+            if estimates.isEmpty {
+                Text(L10n.t(
+                    zhHans: "暂无可用的 5h 或每周官方配额窗口数据（需先连接运行中的 Antigravity）。",
+                    zhHant: "暫無可用的 5h 或每週官方配額視窗資料（需先連線執行中的 Antigravity）。",
+                    en: "No active 5h or weekly quota window data available (connect to running Antigravity first).",
+                    ru: "Нет активных данных окон 5ч или недели (сначала подключитесь к Antigravity).",
+                    lang
+                ))
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.vertical, 6)
+            } else {
+                ScrollView {
+                    VStack(spacing: 8) {
+                        ForEach(estimates) { est in
+                            let usedPct = Int((est.usedFraction * 100).rounded())
+                            let hitPct = Int((est.cacheHitRate * 100).rounded())
+                            PilotRecessedBox(padding: 9) {
+                                VStack(alignment: .leading, spacing: 5) {
+                                    HStack(spacing: 6) {
+                                        Text(est.poolTitle)
+                                            .font(.caption.weight(.semibold))
+                                            .lineLimit(1)
+                                        Text(est.windowKind.shortLabel(lang))
+                                            .font(.system(size: 9.5, weight: .semibold))
+                                            .padding(.horizontal, 5)
+                                            .padding(.vertical, 1.5)
+                                            .background(Capsule().fill(Color.accentColor.opacity(0.14)))
+                                            .foregroundStyle(Color.accentColor)
+                                        Spacer()
+                                        Text("Cache \(hitPct)%")
+                                            .font(.system(size: 9.5, weight: .medium, design: .rounded))
+                                            .monospacedDigit()
+                                            .padding(.horizontal, 5)
+                                            .padding(.vertical, 1.5)
+                                            .background(Capsule().fill(Color.teal.opacity(0.14)))
+                                            .foregroundStyle(.teal)
+                                    }
+
+                                    HStack(spacing: 8) {
+                                        Text(L10n.t(
+                                            zhHans: "已用 \(usedPct)% · 窗口消耗 \(TokenFormatting.usd(est.windowCostUSD)) · \(TokenFormatting.compactTokens(est.windowTokens))",
+                                            zhHant: "已用 \(usedPct)% · 視窗消耗 \(TokenFormatting.usd(est.windowCostUSD)) · \(TokenFormatting.compactTokens(est.windowTokens))",
+                                            en: "Used \(usedPct)% · Spent \(TokenFormatting.usd(est.windowCostUSD)) · \(TokenFormatting.compactTokens(est.windowTokens))",
+                                            ru: "Исп. \(usedPct)% · Потрачено \(TokenFormatting.usd(est.windowCostUSD)) · \(TokenFormatting.compactTokens(est.windowTokens))",
+                                            lang
+                                        ))
+                                        .font(.caption2)
+                                        .monospacedDigit()
+                                        .foregroundStyle(.secondary)
+                                        Spacer()
+                                    }
+
+                                    switch est.confidence {
+                                    case .insufficientSample:
+                                        Text(L10n.t(
+                                            zhHans: "样本不足（已用 <5% 或暂无调用），暂不外推 100% 满额价值",
+                                            zhHant: "樣本不足（已用 <5% 或暫無呼叫），暫不外推 100% 滿額價值",
+                                            en: "Insufficient sample (<5% used or 0 calls) — full-quota extrapolation withheld",
+                                            ru: "Мало данных (<5% или 0 вызовов) — оценка 100% скрыта",
+                                            lang
+                                        ))
+                                        .font(.caption2)
+                                        .foregroundStyle(.secondary)
+                                    case .roughEstimate:
+                                        HStack(spacing: 6) {
+                                            Text(L10n.t(
+                                                zhHans: "粗略估算 (<15%)",
+                                                zhHant: "粗略估算 (<15%)",
+                                                en: "Rough est. (<15%)",
+                                                ru: "Прибл. (<15%)",
+                                                lang
+                                            ))
+                                            .font(.system(size: 9.5, weight: .semibold))
+                                            .padding(.horizontal, 5)
+                                            .padding(.vertical, 1.5)
+                                            .background(Capsule().fill(Color.orange.opacity(0.16)))
+                                            .foregroundStyle(.orange)
+                                            if let projCost = est.projectedFullCostUSD, let projTok = est.projectedFullTokens {
+                                                Text("≈ \(TokenFormatting.usd(projCost)) · \(TokenFormatting.compactTokens(projTok))")
+                                                    .font(.system(.caption, design: .rounded).weight(.bold))
+                                                    .monospacedDigit()
+                                            }
+                                        }
+                                    case .normal:
+                                        if let projCost = est.projectedFullCostUSD, let projTok = est.projectedFullTokens {
+                                            HStack(spacing: 6) {
+                                                Text(L10n.t(
+                                                    zhHans: "100% 满额等效：",
+                                                    zhHant: "100% 滿額等效：",
+                                                    en: "100% Equivalent:",
+                                                    ru: "Эквивалент 100%:",
+                                                    lang
+                                                ))
+                                                .font(.caption2)
+                                                .foregroundStyle(.secondary)
+                                                Text("≈ \(TokenFormatting.usd(projCost)) · \(TokenFormatting.compactTokens(projTok))")
+                                                    .font(.system(.caption, design: .rounded).weight(.bold))
+                                                    .monospacedDigit()
+                                                    .foregroundStyle(.primary)
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                .frame(maxHeight: 280)
+            }
+
+            Text(L10n.t(
+                zhHans: "按当前窗口实际消耗 ÷ 已用配额比例线性外推，受缓存命中率影响。",
+                zhHant: "按目前視窗實際消耗 ÷ 已用配額比例線性外推，受快取命中率影響。",
+                en: "Linearly extrapolated from window spend ÷ used quota fraction; depends on cache hit rate.",
+                ru: "Линейная экстраполяция по расходу окна ÷ доле квоты; зависит от кэша.",
+                lang
+            ))
+            .font(.system(size: 10))
+            .foregroundStyle(.tertiary)
+        }
+        .padding(14)
+        .frame(width: 390)
     }
 
     private func compactBadgeUSD(_ value: Double) -> String {
@@ -319,10 +797,10 @@ struct UsageHeatmapView: View {
                 return "\(overReqs) >200K"
             }
             return L10n.t(
-                zhHans: "\(selectedPeriod.localizedTitle(lang)) PLANNER 轮次",
-                zhHant: "\(selectedPeriod.localizedTitle(lang)) PLANNER 輪次",
-                en: "\(selectedPeriod.localizedTitle(lang)) turns",
-                ru: "\(selectedPeriod.localizedTitle(lang)) шагов",
+                zhHans: "\(activeCycleTitle) PLANNER 轮次",
+                zhHant: "\(activeCycleTitle) PLANNER 輪次",
+                en: "\(activeCycleTitle) turns",
+                ru: "\(activeCycleTitle) шагов",
                 lang
             )
         }()
@@ -447,9 +925,9 @@ struct UsageHeatmapView: View {
     }
 
     private var heatmapCard: some View {
-        let grid = HeatmapLayout.build20Weeks(buckets: monitorStore.usageHistory.dailyBuckets)
+        let grid = HeatmapLayout.build20Weeks(buckets: sourceScopedHistory.dailyBuckets)
         let activeBucket = selectedDateKey.flatMap { key in
-            monitorStore.usageHistory.dailyBuckets.first(where: { $0.dateKey == key })
+            sourceScopedHistory.dailyBuckets.first(where: { $0.dateKey == key })
         }
 
         return PilotCard(padding: 10, fillHeight: true) {
@@ -561,38 +1039,156 @@ struct UsageHeatmapView: View {
     }
 
     private var dailyChartCard: some View {
-        let recent = Array(monitorStore.usageHistory.dailyBuckets.suffix(14))
+        let recent = Array(activeHistory.dailyBuckets.suffix(14))
+        let hourly = currentHourlyBuckets
 
         return PilotCard(padding: 10, fillHeight: true) {
             VStack(alignment: .leading, spacing: 8) {
                 HStack(spacing: 6) {
-                    Label(L10n.t("近 14 日趋势", "14-Day Trend", lang), systemImage: "chart.bar.fill")
-                        .font(.caption.weight(.semibold))
-                    Spacer()
-                    if let hovered = chartHoverDateKey.flatMap({ k in recent.first(where: { $0.dateKey == k }) }) {
-                        Text("\(String(hovered.dateKey.suffix(5))) · \(TokenFormatting.compactTokens(hovered.totalTokens)) · \(TokenFormatting.usd(hovered.estimatedCostUSD))")
-                            .font(.caption2)
-                            .monospacedDigit()
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
+                    HStack(spacing: 2) {
+                        ForEach(DailyChartMode.allCases) { mode in
+                            let selected = dailyChartMode == mode
+                            Button {
+                                if !selected {
+                                    withAnimation(.easeOut(duration: 0.12)) {
+                                        dailyChartMode = mode
+                                    }
+                                }
+                            } label: {
+                                Text(mode.localizedTitle(lang))
+                                    .font(.system(size: 10.5, weight: selected ? .semibold : .medium))
+                                    .foregroundStyle(selected ? .primary : .secondary)
+                                    .padding(.horizontal, 7)
+                                    .padding(.vertical, 2)
+                                    .background(
+                                        RoundedRectangle(cornerRadius: 4.5, style: .continuous)
+                                            .fill(selected ? (colorScheme == .dark ? Color.white.opacity(0.18) : Color.white) : Color.clear)
+                                            .shadow(color: Color.black.opacity(selected ? 0.12 : 0), radius: 0.5, x: 0, y: 0.5)
+                                    )
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                    .padding(2)
+                    .background(
+                        RoundedRectangle(cornerRadius: 6, style: .continuous)
+                            .fill(Color.primary.opacity(colorScheme == .dark ? 0.12 : 0.07))
+                    )
+
+                    Spacer(minLength: 4)
+
+                    if dailyChartMode == .daily {
+                        if let hovered = chartHoverDateKey.flatMap({ k in recent.first(where: { $0.dateKey == k }) }) {
+                            Text("\(String(hovered.dateKey.suffix(5))) · \(TokenFormatting.compactTokens(hovered.totalTokens)) · \(TokenFormatting.usd(hovered.estimatedCostUSD))")
+                                .font(.caption2)
+                                .monospacedDigit()
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                        } else {
+                            Text(L10n.t("悬停查看当日", "Hover for details", lang))
+                                .font(.caption2)
+                                .foregroundStyle(.tertiary)
+                                .lineLimit(1)
+                        }
                     } else {
-                        Text(L10n.t("悬停查看当日", "Hover for details", lang))
-                            .font(.caption2)
-                            .foregroundStyle(.tertiary)
-                            .lineLimit(1)
+                        if let h = chartHoverHour, let hb = hourly.first(where: { $0.hour == h }) {
+                            Text(String(format: "%02d:00 · %@ · %@", hb.hour, TokenFormatting.compactTokens(hb.totalTokens), TokenFormatting.usd(hb.estimatedCostUSD)))
+                                .font(.caption2)
+                                .monospacedDigit()
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                        } else {
+                            Text(L10n.t("24 小时活跃分布", "Hourly activity", lang))
+                                .font(.caption2)
+                                .foregroundStyle(.tertiary)
+                                .lineLimit(1)
+                        }
                     }
                 }
 
-                if recent.isEmpty {
-                    Text(L10n.t("暂无近 14 日用量记录", "No usage data in the last 14 days", lang))
+                if dailyChartMode == .daily {
+                    if recent.isEmpty {
+                        Text(L10n.t("暂无近 14 日用量记录", "No usage data in the last 14 days", lang))
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    } else {
+                        baseDailyChart(recent: recent)
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    }
+                } else {
+                    if hourly.isEmpty {
+                        Text(L10n.t(
+                            zhHans: "所选周期暂无 24 小时节律数据",
+                            zhHant: "所選週期暫無 24 小時節律資料",
+                            en: "No hourly activity data in this period",
+                            ru: "Нет данных по часам за период",
+                            lang
+                        ))
                         .font(.caption)
                         .foregroundStyle(.secondary)
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
-                } else {
-                    baseDailyChart(recent: recent)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    } else {
+                        baseHourlyChart(buckets: hourly)
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    }
                 }
             }
+        }
+    }
+
+    @ViewBuilder
+    private func baseHourlyChart(buckets: [HourlyUsageBucket]) -> some View {
+        let hourLabels = ["00", "06", "12", "18", "23"]
+        let chart = Chart(buckets) { bucket in
+            let label = String(format: "%02d", bucket.hour)
+            BarMark(
+                x: .value("Hour", label),
+                y: .value("Tokens", bucket.totalTokens)
+            )
+            .foregroundStyle(
+                PilotMorandiPalette.trendBarGradient(
+                    preset: chartPalettePreset,
+                    colorScheme: colorScheme,
+                    isHighlighted: chartHoverHour == bucket.hour
+                )
+            )
+            .cornerRadius(2.5)
+        }
+        .chartYAxis {
+            AxisMarks(position: .leading, values: .automatic(desiredCount: 3)) { val in
+                AxisGridLine(stroke: StrokeStyle(lineWidth: 0.5, dash: [2, 2]))
+                AxisValueLabel {
+                    if let n = val.as(Int.self) {
+                        Text(TokenFormatting.compactTokensShort(n))
+                            .font(.system(size: 9.5))
+                            .monospacedDigit()
+                            .fixedSize()
+                    }
+                }
+            }
+        }
+        .chartXAxis {
+            AxisMarks(values: hourLabels) { val in
+                AxisValueLabel {
+                    if let s = val.as(String.self) {
+                        Text(s)
+                            .font(.system(size: 9.5))
+                            .monospacedDigit()
+                    }
+                }
+            }
+        }
+
+        if #available(macOS 14, *) {
+            chart.chartXSelection(value: Binding(
+                get: { chartHoverHour.map { String(format: "%02d", $0) } },
+                set: { str in
+                    chartHoverHour = str.flatMap { Int($0) }
+                }
+            ))
+        } else {
+            chart
         }
     }
 
@@ -679,7 +1275,7 @@ struct UsageHeatmapView: View {
         case .session:
             if let s = sortedCurrentSessions.first(where: { $0.id == hoveredBreakdownId }) {
                 let cachePct = Int((s.cacheHitRate * 100).rounded())
-                var parts: [String] = [s.title]
+                var parts: [String] = [maskedSessionTitle(s.title)]
                 if s.cacheSavingsUSD >= 0.005 {
                     parts.append("Cache \(cachePct)% (-\(TokenFormatting.usd(s.cacheSavingsUSD)))")
                 } else {
@@ -690,6 +1286,17 @@ struct UsageHeatmapView: View {
                     parts.append(">200K \(s.over200kRequestCount)\(prem)")
                 }
                 return parts.joined(separator: " · ")
+            }
+        case .tool:
+            if let tool = currentTools.first(where: { $0.id == hoveredBreakdownId }) {
+                let pctText = String(format: "%.1f%%", tool.share * 100)
+                return L10n.t(
+                    zhHans: "\(tool.toolName) · \(tool.category) · \(tool.callCount) 次 (\(pctText))",
+                    zhHant: "\(tool.toolName) · \(tool.category) · \(tool.callCount) 次 (\(pctText))",
+                    en: "\(tool.toolName) · \(tool.category) · \(tool.callCount) calls (\(pctText))",
+                    ru: "\(tool.toolName) · \(tool.category) · \(tool.callCount) вызов. (\(pctText))",
+                    lang
+                )
             }
         }
         return nil
@@ -743,15 +1350,17 @@ struct UsageHeatmapView: View {
                     .pickerStyle(.segmented)
                     .controlSize(.small)
                     .fixedSize()
+                    .opacity(breakdownDimension == .tool ? 0.45 : 1)
+                    .disabled(breakdownDimension == .tool)
                     .help(breakdownSort.tooltip(lang))
 
                     Spacer(minLength: 6)
 
                     Text(hoveredBreakdownDetailText ?? L10n.t(
-                        zhHans: "悬停行查看省钱与 >200K 明细",
-                        zhHant: "懸停行查看省錢與 >200K 明細",
-                        en: "Hover row for savings & >200K",
-                        ru: "Наведите для деталей и >200K",
+                        zhHans: breakdownDimension == .project ? "点击项目行可下钻查看明细" : "悬停行查看省钱与 >200K 明细",
+                        zhHant: breakdownDimension == .project ? "點擊專案行可下鑽查看明細" : "懸停行查看省錢與 >200K 明細",
+                        en: breakdownDimension == .project ? "Click project row to drill down" : "Hover row for savings & >200K",
+                        ru: breakdownDimension == .project ? "Нажмите проект для деталей" : "Наведите для деталей и >200K",
                         lang
                     ))
                         .font(.caption2)
@@ -765,25 +1374,40 @@ struct UsageHeatmapView: View {
                 case .model:
                     donutBreakdownBody(
                         entries: displayedModelEntries,
-                        emptyText: L10n.t("所选周期暂无模型调用记录。", "No model usage recorded in this period.", lang)
+                        emptyText: L10n.t("所选周期暂无模型调用记录。", "No model usage recorded in this period.", lang),
+                        isProjectClickable: false
                     )
                 case .project:
-                    donutBreakdownBody(
-                        entries: displayedProjectEntries,
-                        emptyText: L10n.t(
-                            zhHans: "所选周期暂无项目用量记录。",
-                            zhHant: "所選週期暫無專案用量紀錄。",
-                            en: "No project usage recorded in this period.",
-                            ru: "За выбранный период нет данных по проектам.",
-                            lang
+                    if let projKey = selectedProjectDrilldownKey,
+                       let detail = activeHistory.projectDrilldownsByPeriod[activePeriodKey]?[projKey] {
+                        projectDrilldownView(detail)
+                    } else {
+                        donutBreakdownBody(
+                            entries: displayedProjectEntries,
+                            emptyText: L10n.t(
+                                zhHans: "所选周期暂无项目用量记录。",
+                                zhHant: "所選週期暫無專案用量紀錄。",
+                                en: "No project usage recorded in this period.",
+                                ru: "За выбранный период нет данных по проектам.",
+                                lang
+                            ),
+                            isProjectClickable: true
                         )
-                    )
+                    }
                 case .session:
                     sessionBreakdownBody(sessions: Array(sortedCurrentSessions.prefix(20)))
+                case .tool:
+                    toolBreakdownBody(tools: Array(currentTools.prefix(20)))
                 }
             }
         }
-        .onChange(of: breakdownDimension) { _ in
+        .onChange(of: breakdownDimension) { dim in
+            hoveredBreakdownId = nil
+            if dim != .project {
+                selectedProjectDrilldownKey = nil
+            }
+        }
+        .onChange(of: sourceFilter) { _ in
             hoveredBreakdownId = nil
         }
     }
@@ -796,7 +1420,7 @@ struct UsageHeatmapView: View {
     }
 
     @ViewBuilder
-    private func donutBreakdownBody(entries: [BreakdownChartEntry], emptyText: String) -> some View {
+    private func donutBreakdownBody(entries: [BreakdownChartEntry], emptyText: String, isProjectClickable: Bool) -> some View {
         let useCostMetric = (breakdownSort == .cost) && entries.contains(where: { $0.estimatedCostUSD > 0 })
         let maxWeight = max(0.0001, entries.map { metricWeight(for: $0, useCostMetric: useCostMetric) }.max() ?? 1)
         if entries.isEmpty {
@@ -827,6 +1451,9 @@ struct UsageHeatmapView: View {
                     ForEach(Array(entries.enumerated()), id: \.element.id) { idx, item in
                         let rowColor = chartPalette[idx % chartPalette.count]
                         let isHovered = hoveredBreakdownId == item.id
+                        let canDrilldown = isProjectClickable
+                            && item.id != "__others__"
+                            && activeHistory.projectDrilldownsByPeriod[activePeriodKey]?[item.id] != nil
                         HStack(spacing: 8) {
                             HStack(spacing: 5) {
                                 Circle()
@@ -839,6 +1466,11 @@ struct UsageHeatmapView: View {
                                     Circle()
                                         .fill(Color.orange)
                                         .frame(width: 5, height: 5)
+                                }
+                                if canDrilldown {
+                                    Image(systemName: "chevron.right")
+                                        .font(.system(size: 8.5, weight: .semibold))
+                                        .foregroundStyle(.tertiary)
                                 }
                             }
                             .frame(width: 136, alignment: .leading)
@@ -865,6 +1497,11 @@ struct UsageHeatmapView: View {
                                 .fill(isHovered ? Color.primary.opacity(0.05) : Color.clear)
                         )
                         .contentShape(Rectangle())
+                        .onTapGesture {
+                            if canDrilldown {
+                                selectedProjectDrilldownKey = item.id
+                            }
+                        }
                         .onHover { hovering in
                             if hovering {
                                 hoveredBreakdownId = item.id
@@ -877,6 +1514,239 @@ struct UsageHeatmapView: View {
                 }
             }
             .frame(maxHeight: .infinity, alignment: .center)
+        }
+    }
+
+    @ViewBuilder
+    private func projectDrilldownView(_ detail: ProjectDrilldownDetail) -> some View {
+        let projectName = maskedProjectName(detail.displayName, projectKey: detail.projectKey)
+        let cachePct = Int((detail.cacheHitRate * 100).rounded())
+        let overRatePct = detail.requestCount > 0
+            ? Int((Double(detail.over200kRequestCount) / Double(detail.requestCount) * 100).rounded())
+            : 0
+        let maxModelTokens = max(1, detail.models.map(\.totalTokens).max() ?? 1)
+
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 8) {
+                Button {
+                    selectedProjectDrilldownKey = nil
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: "chevron.left")
+                            .font(.system(size: 10, weight: .semibold))
+                        Text(L10n.t(
+                            zhHans: "返回项目排行",
+                            zhHant: "返回專案排行",
+                            en: "Back to Projects",
+                            ru: "Назад к проектам",
+                            lang
+                        ))
+                        .font(.caption.weight(.medium))
+                    }
+                    .foregroundStyle(Color.accentColor)
+                }
+                .buttonStyle(.plain)
+
+                Text("· \(projectName)")
+                    .font(.caption.weight(.semibold))
+                    .lineLimit(1)
+
+                Spacer(minLength: 4)
+
+                HStack(spacing: 6) {
+                    Text("\(TokenFormatting.compactTokens(detail.totalTokens)) · \(TokenFormatting.usd(detail.estimatedCostUSD))")
+                        .font(.system(.caption2, design: .rounded).weight(.semibold))
+                        .monospacedDigit()
+                    Text("Cache \(cachePct)%")
+                        .font(.system(size: 9.5, weight: .semibold, design: .rounded))
+                        .monospacedDigit()
+                        .padding(.horizontal, 5)
+                        .padding(.vertical, 1.5)
+                        .background(Capsule().fill(Color.teal.opacity(0.14)))
+                        .foregroundStyle(.teal)
+                    if detail.over200kRequestCount > 0 {
+                        Text(">200K \(overRatePct)%")
+                            .font(.system(size: 9.5, weight: .semibold, design: .rounded))
+                            .monospacedDigit()
+                            .padding(.horizontal, 5)
+                            .padding(.vertical, 1.5)
+                            .background(Capsule().fill(Color.orange.opacity(0.16)))
+                            .foregroundStyle(.orange)
+                    }
+                }
+            }
+
+            HStack(alignment: .top, spacing: 12) {
+                VStack(alignment: .leading, spacing: 5) {
+                    Text(L10n.t(zhHans: "模型分布", zhHant: "模型分佈", en: "Models", ru: "Модели", lang))
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(.secondary)
+
+                    if detail.models.isEmpty {
+                        Text("--").font(.caption2).foregroundStyle(.tertiary)
+                    } else {
+                        ScrollView {
+                            VStack(spacing: 5) {
+                                ForEach(Array(detail.models.enumerated()), id: \.element.id) { idx, model in
+                                    let rowColor = chartPalette[idx % chartPalette.count]
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        HStack(spacing: 5) {
+                                            Circle().fill(rowColor).frame(width: 6, height: 6)
+                                            Text(model.displayName)
+                                                .font(.caption2.weight(.medium))
+                                                .lineLimit(1)
+                                            Spacer(minLength: 4)
+                                            Text(TokenFormatting.usd(model.estimatedCostUSD))
+                                                .font(.system(.caption2, design: .rounded).weight(.semibold))
+                                                .monospacedDigit()
+                                        }
+                                        PilotLinearBar(
+                                            fraction: Double(model.totalTokens) / Double(maxModelTokens),
+                                            tint: rowColor,
+                                            height: 4
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                .frame(width: 210)
+
+                Divider()
+
+                VStack(alignment: .leading, spacing: 5) {
+                    Text(L10n.t(
+                        zhHans: "关联会话 (\(detail.sessions.count))",
+                        zhHant: "關聯工作階段 (\(detail.sessions.count))",
+                        en: "Sessions (\(detail.sessions.count))",
+                        ru: "Сессии (\(detail.sessions.count))",
+                        lang
+                    ))
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(.secondary)
+
+                    if detail.sessions.isEmpty {
+                        Text("--").font(.caption2).foregroundStyle(.tertiary)
+                    } else {
+                        ScrollView {
+                            VStack(spacing: 4) {
+                                ForEach(detail.sessions) { sess in
+                                    HStack(spacing: 6) {
+                                        Text(maskedSessionTitle(sess.title))
+                                            .font(.caption2)
+                                            .lineLimit(1)
+                                            .frame(maxWidth: .infinity, alignment: .leading)
+                                        if sess.clientSource != .desktop {
+                                            Text(sess.clientSource.localizedTitle(lang))
+                                                .font(.system(size: 8.5, weight: .semibold))
+                                                .padding(.horizontal, 4)
+                                                .padding(.vertical, 1)
+                                                .background(Capsule().fill(Color.primary.opacity(0.07)))
+                                                .foregroundStyle(.secondary)
+                                        }
+                                        if sess.over200kRequestCount > 0 {
+                                            Text("200K")
+                                                .font(.system(size: 8.5, weight: .semibold))
+                                                .padding(.horizontal, 4)
+                                                .padding(.vertical, 1)
+                                                .background(Capsule().fill(Color.orange.opacity(0.16)))
+                                                .foregroundStyle(.orange)
+                                        }
+                                        Text(TokenFormatting.compactTokens(sess.totalTokens))
+                                            .font(.system(.caption2, design: .rounded))
+                                            .monospacedDigit()
+                                            .foregroundStyle(.secondary)
+                                        Text(TokenFormatting.usd(sess.estimatedCostUSD))
+                                            .font(.system(.caption2, design: .rounded).weight(.semibold))
+                                            .monospacedDigit()
+                                            .frame(width: 48, alignment: .trailing)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                .frame(maxWidth: .infinity)
+            }
+            .frame(maxHeight: .infinity)
+        }
+    }
+
+    @ViewBuilder
+    private func toolBreakdownBody(tools: [ToolUsageSummary]) -> some View {
+        let maxCalls = max(1, tools.map(\.callCount).max() ?? 1)
+        if tools.isEmpty {
+            Text(L10n.t(
+                zhHans: "所选周期暂无工具调用记录。",
+                zhHant: "所選週期暫無工具呼叫紀錄。",
+                en: "No tool calls recorded in this period.",
+                ru: "За выбранный период нет вызовов инструментов.",
+                lang
+            ))
+            .font(.caption)
+            .foregroundStyle(.secondary)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
+        } else {
+            ScrollView {
+                VStack(spacing: 5) {
+                    ForEach(Array(tools.enumerated()), id: \.element.id) { idx, tool in
+                        let rowColor = chartPalette[idx % chartPalette.count]
+                        let isHovered = hoveredBreakdownId == tool.id
+                        HStack(spacing: 8) {
+                            Text(tool.toolName)
+                                .font(.system(.caption, design: .monospaced).weight(isHovered ? .semibold : .medium))
+                                .lineLimit(1)
+                                .frame(width: 155, alignment: .leading)
+
+                            Text(tool.category)
+                                .font(.system(size: 9.5, weight: .semibold))
+                                .padding(.horizontal, 5)
+                                .padding(.vertical, 1.5)
+                                .background(rowColor.opacity(0.16))
+                                .foregroundStyle(rowColor)
+                                .clipShape(Capsule())
+                                .frame(width: 56, alignment: .center)
+
+                            PilotLinearBar(
+                                fraction: Double(tool.callCount) / Double(maxCalls),
+                                tint: rowColor,
+                                height: 5
+                            )
+
+                            Text(L10n.t(
+                                zhHans: "\(tool.callCount) 次",
+                                zhHant: "\(tool.callCount) 次",
+                                en: "\(tool.callCount)",
+                                ru: "\(tool.callCount)",
+                                lang
+                            ))
+                            .font(.system(.caption, design: .rounded).weight(.semibold))
+                            .monospacedDigit()
+                            .frame(width: 48, alignment: .trailing)
+
+                            Text(String(format: "%.1f%%", tool.share * 100))
+                                .font(.system(.caption, design: .rounded))
+                                .monospacedDigit()
+                                .foregroundStyle(.secondary)
+                                .frame(width: 46, alignment: .trailing)
+                        }
+                        .padding(.vertical, 1.5)
+                        .background(
+                            RoundedRectangle(cornerRadius: 4, style: .continuous)
+                                .fill(isHovered ? Color.primary.opacity(0.05) : Color.clear)
+                        )
+                        .contentShape(Rectangle())
+                        .onHover { hovering in
+                            if hovering {
+                                hoveredBreakdownId = tool.id
+                            } else if hoveredBreakdownId == tool.id {
+                                hoveredBreakdownId = nil
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -897,13 +1767,14 @@ struct UsageHeatmapView: View {
                         let isHovered = hoveredBreakdownId == item.id
                         let rowWeight = useCostMetric ? max(0.0001, item.estimatedCostUSD) : Double(max(1, item.totalTokens))
                         HStack(spacing: 8) {
-                            Text(item.title)
+                            Text(maskedSessionTitle(item.title))
                                 .font(.caption.weight(isHovered ? .semibold : .medium))
                                 .lineLimit(1)
                                 .frame(maxWidth: .infinity, alignment: .leading)
 
                             if let project = item.projectName, !project.isEmpty {
-                                Text(project)
+                                let displayProject = isPrivacyMasked ? PrivacyMasker.maskProject(project) : project
+                                Text(displayProject)
                                     .font(.system(size: 10))
                                     .padding(.horizontal, 5)
                                     .padding(.vertical, 1.5)
@@ -923,8 +1794,8 @@ struct UsageHeatmapView: View {
                                     .clipShape(Capsule())
                             }
 
-                            if item.clientSource == .cli {
-                                Text("CLI")
+                            if item.clientSource != .desktop {
+                                Text(item.clientSource.localizedTitle(lang))
                                     .font(.system(size: 9.5, weight: .semibold))
                                     .padding(.horizontal, 5)
                                     .padding(.vertical, 1.5)
