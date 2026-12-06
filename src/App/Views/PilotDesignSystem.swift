@@ -1265,7 +1265,6 @@ struct PilotPrivacyToggleButton: View {
                 isActive: isPrivacyMasked
             )
         )
-        .keyboardShortcut("m", modifiers: [.command, .shift])
         .onHover { hovering in
             hoverTask?.cancel()
             hoverTask = Task { @MainActor in
@@ -1326,33 +1325,15 @@ struct PilotPrivacyToggleButton: View {
 
             Divider()
 
-            HStack(spacing: 6) {
-                Text(L10n.t(
-                    zhHans: "点击切换",
-                    zhHant: "點擊切換",
-                    en: "Click to toggle",
-                    ru: "Нажмите для переключения",
-                    lang
-                ))
-                .font(.caption2)
-                .foregroundStyle(.tertiary)
-
-                Spacer(minLength: 4)
-
-                Text("⇧⌘M")
-                    .font(.system(size: 10, weight: .medium, design: .monospaced))
-                    .foregroundStyle(.secondary)
-                    .padding(.horizontal, 5)
-                    .padding(.vertical, 1.5)
-                    .background(
-                        RoundedRectangle(cornerRadius: 4, style: .continuous)
-                            .fill(Color.primary.opacity(0.07))
-                    )
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 4, style: .continuous)
-                            .strokeBorder(Color.primary.opacity(0.10), lineWidth: 0.5)
-                    )
-            }
+            Text(L10n.t(
+                zhHans: "点击切换",
+                zhHant: "點擊切換",
+                en: "Click to toggle",
+                ru: "Нажмите для переключения",
+                lang
+            ))
+            .font(.caption2)
+            .foregroundStyle(.tertiary)
         }
         .padding(11)
         .frame(width: 248, alignment: .leading)

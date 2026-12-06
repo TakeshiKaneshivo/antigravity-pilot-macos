@@ -281,7 +281,6 @@ struct ProxyConfigView: View {
                     }
                     .buttonStyle(.borderedProminent)
                     .controlSize(.large)
-                    .keyboardShortcut(.defaultAction)
                     .disabled(isBusy)
                 }
 

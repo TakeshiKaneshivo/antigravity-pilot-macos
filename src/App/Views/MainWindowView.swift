@@ -430,14 +430,13 @@ struct MainWindowView: View {
                 isActive: false,
                 symbolSize: 12,
                 help: isSidebarCollapsed
-                    ? L10n.t("展开侧边栏 (⌥⌘S)", "Show Sidebar (⌥⌘S)", lang)
-                    : L10n.t("收起侧边栏 (⌥⌘S)", "Hide Sidebar (⌥⌘S)", lang)
+                    ? L10n.t("展开侧边栏", "Show Sidebar", lang)
+                    : L10n.t("收起侧边栏", "Hide Sidebar", lang)
             ) {
                 withAnimation(.easeInOut(duration: 0.22)) {
                     isSidebarCollapsed.toggle()
                 }
             }
-            .keyboardShortcut("s", modifiers: [.command, .option])
 
             VStack(alignment: .leading, spacing: 2) {
                 Text(selectedTab.title(lang))
