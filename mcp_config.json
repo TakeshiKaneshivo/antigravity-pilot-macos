@@ -1,0 +1,17 @@
+{
+  "mcpServers": {
+    "pilot": {
+      "command": "/usr/bin/env",
+      "args": [
+        "${PLUGIN_ROOT}/bin/antigravity-pilot-mcp",
+        "--html",
+        "${PLUGIN_ROOT}/assets/dashboard.html",
+        "--version",
+        "0.2.3"
+      ],
+      "env": {
+        "DYLD_INSERT_LIBRARIES": ""
+      }
+    }
+  }
+}
