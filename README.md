@@ -20,19 +20,16 @@ Standalone **Antigravity MCP Apps (SEP-1865)** plugin for **Antigravity Pilot**,
 
 ## Install / 安装方式
 
+One-line installer (macOS, no `git` or `agy` CLI required / 一键安装，支持重复执行更新):
+
 ```bash
-TMP_DIR="$(mktemp -d)" && \
-git clone --depth 1 --branch plugin https://github.com/TakeshiKaneshivo/antigravity-pilot-macos.git "$TMP_DIR/antigravity-pilot" && \
-rm -rf "$TMP_DIR/antigravity-pilot/.git" && \
-agy plugin install "$TMP_DIR/antigravity-pilot" && \
-rm -rf "$TMP_DIR"
+curl -fsSL https://raw.githubusercontent.com/TakeshiKaneshivo/antigravity-pilot-macos/main/install-plugin.sh | bash
 ```
 
-Or clone directly into your Antigravity plugins folder:
+Or clone directly with `git`:
 
 ```bash
-rm -rf ~/.gemini/config/plugins/antigravity-pilot && \
-git clone --depth 1 --branch plugin https://github.com/TakeshiKaneshivo/antigravity-pilot-macos.git ~/.gemini/config/plugins/antigravity-pilot
+git clone --depth 1 -b plugin https://github.com/TakeshiKaneshivo/antigravity-pilot-macos.git ~/.gemini/config/plugins/antigravity-pilot
 ```
 
 ## Notes / 说明
