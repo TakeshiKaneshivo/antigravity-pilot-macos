@@ -107,21 +107,16 @@
 
 ### 僅安裝應用內看板外掛（推薦）
 
-無需安裝 `Antigravity Pilot.app`，直接從獨立的 [`plugin` 分支](https://github.com/TakeshiKaneshivo/antigravity-pilot-macos/tree/plugin) 安裝官方 MCP Apps 看板外掛（支援 macOS 13.0+ `arm64` & `x86_64` Universal，0 Token 重新整理，安裝後無需重新啟動 Antigravity）：
+無需安裝 `Antigravity Pilot.app`，一行指令即可安裝來自 [`plugin` 分支](https://github.com/TakeshiKaneshivo/antigravity-pilot-macos/tree/plugin) 的官方 MCP Apps 看板外掛（支援 macOS 13.0+ `arm64` & `x86_64` Universal，0 Token 重新整理，無需重新啟動 Antigravity，重複執行即可更新）：
 
 ```bash
-TMP_DIR="$(mktemp -d)" && \
-git clone --depth 1 --branch plugin https://github.com/TakeshiKaneshivo/antigravity-pilot-macos.git "$TMP_DIR/antigravity-pilot" && \
-rm -rf "$TMP_DIR/antigravity-pilot/.git" && \
-agy plugin install "$TMP_DIR/antigravity-pilot" && \
-rm -rf "$TMP_DIR"
+curl -fsSL https://raw.githubusercontent.com/TakeshiKaneshivo/antigravity-pilot-macos/main/install-plugin.sh | bash
 ```
 
-或直接複製到 Antigravity 外掛目錄：
+或使用 `git` 直接複製安裝：
 
 ```bash
-rm -rf ~/.gemini/config/plugins/antigravity-pilot && \
-git clone --depth 1 --branch plugin https://github.com/TakeshiKaneshivo/antigravity-pilot-macos.git ~/.gemini/config/plugins/antigravity-pilot
+git clone --depth 1 -b plugin https://github.com/TakeshiKaneshivo/antigravity-pilot-macos.git ~/.gemini/config/plugins/antigravity-pilot
 ```
 
 - **解除安裝外掛**：`agy plugin uninstall antigravity-pilot` 或 `rm -rf ~/.gemini/config/plugins/antigravity-pilot`。

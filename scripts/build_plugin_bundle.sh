@@ -188,54 +188,62 @@ for filename, payload in (
         fh.write("\n")
 PYEOF
 
-cat >"$STAGE_DIR/README.md" <<EOF
-# Antigravity Pilot Plugin (macOS)
+python3 - "$STAGE_DIR/README.md" "$GITHUB_REPO" <<'PYEOF'
+import sys
+
+out_path, repo = sys.argv[1:3]
+template = """# Antigravity Pilot Plugin (macOS)
 
 Standalone **Antigravity MCP Apps (SEP-1865)** plugin for **Antigravity Pilot**, providing in-app proxy diagnostics, live session context, shared model quota pools, and a 1-year (52-week) usage & billing dashboard — without requiring the desktop companion app.
 
-> 本分支为 **Antigravity Pilot** 的独立插件分发分支，未安装桌面端 \`Antigravity Pilot.app\` 也可单独安装使用。
+> [!IMPORTANT]
+> **Status / 状态说明**：Because newer versions of **Antigravity** natively support following the system proxy, the `Antigravity Pilot` project is archived and no longer updated, while **this standalone dashboard plugin remains fully usable as-is**.
+>
+> 由于新版 **Antigravity** 已原生支持走系统代理，本项目已归档不再更新，但**本独立应用内看板插件仍可正常安装使用**。
 
 ## Requirements / 系统要求
 
-- **macOS 13.0+** (Universal binary: \`arm64\` + \`x86_64\`)
-- **Antigravity** (Desktop App or \`agy\` CLI)
+- **macOS 13.0+** (Universal binary: `arm64` + `x86_64`)
+- **Antigravity** (Desktop App or `agy` CLI)
 
 ## Features / 功能亮点
 
-- **Pilot Live Monitor** (\`aux_pane\` via chat \`+\` menu): live session context gauge, cache hit rate, TTFT, tokens/s, shared \`5h\` / \`7d\` quota pools, and 3-stage local proxy health probe.
-- **Pilot Usage & Billing** (\`global\` left sidebar view): 52-week token heatmap, 14-day trend, 24h activity rhythm, tool call breakdown, and estimated API cost across Desktop + \`agy\` CLI + Gemini CLI.
+- **Pilot Live Monitor** (`aux_pane` via chat `+` menu): live session context gauge, cache hit rate, TTFT, tokens/s, shared `5h` / `7d` quota pools, and 3-stage local proxy health probe.
+- **Pilot Usage & Billing** (`global` left sidebar view): 52-week token heatmap, 14-day trend, 24h activity rhythm, tool call breakdown, and estimated API cost across Desktop + `agy` CLI + Gemini CLI.
 - **Zero-Token Refresh**: UI refreshes run via app-only MCP tools and consume 0 model tokens.
 
 ## Install / 安装方式
 
-\`\`\`bash
-TMP_DIR="\$(mktemp -d)" && \\
-git clone --depth 1 --branch plugin https://github.com/${GITHUB_REPO}.git "\$TMP_DIR/antigravity-pilot" && \\
-rm -rf "\$TMP_DIR/antigravity-pilot/.git" && \\
-agy plugin install "\$TMP_DIR/antigravity-pilot" && \\
-rm -rf "\$TMP_DIR"
-\`\`\`
+One-line installer (macOS, no `git` or `agy` CLI required / 一键安装，支持重复执行更新):
 
-Or clone directly into your Antigravity plugins folder:
+```bash
+curl -fsSL https://raw.githubusercontent.com/__GITHUB_REPO__/main/install-plugin.sh | bash
+```
 
-\`\`\`bash
-rm -rf ~/.gemini/config/plugins/antigravity-pilot && \\
-git clone --depth 1 --branch plugin https://github.com/${GITHUB_REPO}.git ~/.gemini/config/plugins/antigravity-pilot
-\`\`\`
+Or clone directly with `git`:
+
+```bash
+git clone --depth 1 -b plugin https://github.com/__GITHUB_REPO__.git ~/.gemini/config/plugins/antigravity-pilot
+```
 
 ## Notes / 说明
 
-- **Standalone proxy probe**: When \`Antigravity Pilot.app\` is not installed, the proxy health probe defaults to \`127.0.0.1:7890\` (or reads \`~/Library/Application Support/Antigravity Pilot/config.json\` if present). Live context, quota pools, and usage/billing work independently.
-- **Full desktop companion**: For TUN-free Antigravity proxy routing, menu bar monitor, and native completion notifications, see the main repository: [\`${GITHUB_REPO}\`](https://github.com/${GITHUB_REPO}).
+- **Standalone proxy probe**: When `Antigravity Pilot.app` is not installed, the proxy health probe defaults to `127.0.0.1:7890` (or reads `~/Library/Application Support/Antigravity Pilot/config.json` if present). Live context, quota pools, and usage/billing work independently.
+- **Desktop companion (discontinued / still downloadable)**: Although `Antigravity Pilot.app` is no longer updated, if you still need desktop-only features such as **customizable menu bar live metrics & launch at login**, **automatic sleep prevention while sessions run**, or **native macOS system notifications** (task completion/error, awaiting input/approval, low-quota `≤20%` / recovery `≥80%`, high-context `≥80%` / `>200K` alerts), you can still download it from the main repository's [Releases](https://github.com/__GITHUB_REPO__/releases) ([repo](https://github.com/__GITHUB_REPO__)).
+- **桌面端伴侣（已停更 / 仍可下载）**：如果你仍需要**常驻菜单栏实时指标与开机自启**、**运行中防系统休眠**及**任务/审批/配额/高上下文系统通知**等桌面端独有功能，依然可以从主仓库 [Releases](https://github.com/__GITHUB_REPO__/releases) 下载使用。
 
 ## Uninstall / 卸载
 
-\`\`\`bash
+```bash
 agy plugin uninstall antigravity-pilot
 # or
 rm -rf ~/.gemini/config/plugins/antigravity-pilot
-\`\`\`
-EOF
+```
+"""
+
+with open(out_path, "w", encoding="utf-8") as fh:
+    fh.write(template.replace("__GITHUB_REPO__", repo))
+PYEOF
 
 rm -rf "$OUT_DIR"
 mkdir -p "$(dirname "$OUT_DIR")"
@@ -247,7 +255,7 @@ if [[ "$VALIDATE" -eq 1 ]]; then
     echo "agy CLI not found; pass --no-validate to skip strict validation." >&2
     exit 1
   fi
-  agy plugin validate --strict "$OUT_DIR"
+  agy plugin validate --strict "$OUT_DIR" </dev/null
 fi
 
 if [[ -n "$SYNC_BRANCH" ]]; then

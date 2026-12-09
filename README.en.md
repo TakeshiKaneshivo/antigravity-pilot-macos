@@ -107,21 +107,16 @@ A **zero-intrusion**, 100% native macOS companion for Antigravity. Route Antigra
 
 ### Standalone In-App Dashboard Plugin (Recommended)
 
-No `Antigravity Pilot.app` required — install the official MCP Apps dashboard plugin directly from the standalone [`plugin` branch](https://github.com/TakeshiKaneshivo/antigravity-pilot-macos/tree/plugin) (macOS 13.0+ `arm64` & `x86_64` Universal, 0-token refreshes, zero restart):
+No `Antigravity Pilot.app` required — install or update the official MCP Apps dashboard plugin from the standalone [`plugin` branch](https://github.com/TakeshiKaneshivo/antigravity-pilot-macos/tree/plugin) with one command (macOS 13.0+ `arm64` & `x86_64` Universal, 0-token refreshes, zero restart):
 
 ```bash
-TMP_DIR="$(mktemp -d)" && \
-git clone --depth 1 --branch plugin https://github.com/TakeshiKaneshivo/antigravity-pilot-macos.git "$TMP_DIR/antigravity-pilot" && \
-rm -rf "$TMP_DIR/antigravity-pilot/.git" && \
-agy plugin install "$TMP_DIR/antigravity-pilot" && \
-rm -rf "$TMP_DIR"
+curl -fsSL https://raw.githubusercontent.com/TakeshiKaneshivo/antigravity-pilot-macos/main/install-plugin.sh | bash
 ```
 
-Or clone directly into your Antigravity plugins folder:
+Or clone directly with `git`:
 
 ```bash
-rm -rf ~/.gemini/config/plugins/antigravity-pilot && \
-git clone --depth 1 --branch plugin https://github.com/TakeshiKaneshivo/antigravity-pilot-macos.git ~/.gemini/config/plugins/antigravity-pilot
+git clone --depth 1 -b plugin https://github.com/TakeshiKaneshivo/antigravity-pilot-macos.git ~/.gemini/config/plugins/antigravity-pilot
 ```
 
 - **Uninstall plugin**: `agy plugin uninstall antigravity-pilot` or `rm -rf ~/.gemini/config/plugins/antigravity-pilot`.
