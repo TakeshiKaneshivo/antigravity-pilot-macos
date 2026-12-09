@@ -9,6 +9,8 @@
   <img src="https://img.shields.io/badge/Arch-Universal%20(arm64%20%2B%20x86__64)-34C759?style=flat-square" alt="Universal arm64 + x86_64">
   <img src="https://img.shields.io/badge/Design-Zero--Intrusion-5856D6?style=flat-square" alt="Zero-Intrusion">
   <img src="https://img.shields.io/badge/License-MIT-gray?style=flat-square" alt="MIT License">
+  <img src="https://img.shields.io/badge/Desktop%20App-Discontinued-orange?style=flat-square" alt="Desktop App Discontinued">
+  <img src="https://img.shields.io/badge/Dashboard%20Plugin-Available-brightgreen?style=flat-square" alt="Dashboard Plugin Available">
 </p>
 
 <p align="center">
@@ -16,6 +18,12 @@
 </p>
 
 专为 macOS 打造的 **Antigravity 零侵入原生伴侣**。无需开启 Clash TUN 模式，也不改动原版 `/Applications/Antigravity.app`，让 Antigravity 稳定走本机代理，并提供纯原生实时监控、配额池、用量账单与官方应用内看板。
+
+> [!IMPORTANT]
+> **项目状态说明**：由于新版本 **Antigravity** 已原生支持走系统代理，**`Antigravity Pilot.app` 桌面端已停止更新**（下文保留桌面端章节作为历史归档参考）。
+>
+> - **仅需监控与账单看板**：应用内看板插件仍然可以正常使用，直接安装独立分发的 **[`plugin` 分支](https://github.com/TakeshiKaneshivo/antigravity-pilot-macos/tree/plugin)** 即可（实时上下文监控、共享配额池与 1 年用量/账单看板），无需安装桌面端。
+> - **仍需桌面伴侣独有功能**：如果你仍需要**常驻菜单栏实时指标（配额/上下文/运行数）与开机自启**、**会话运行期间自动防系统休眠（允许屏幕息屏）**，或**原生 macOS 系统通知**（任务完成/异常、等待输入或审批、共享配额池低配额预警 `≤20%` 与恢复通知 `≥80%`、高上下文预警 `≥80%` 或跨过 `200K`），仍然可以前往 [Releases](https://github.com/TakeshiKaneshivo/antigravity-pilot-macos/releases) 或按下方[桌面端伴侣](#桌面端伴侣已停止更新--历史归档)说明下载使用桌面端。
 
 ---
 
@@ -83,6 +91,8 @@
 - [零侵入设计](#零侵入设计)
 - [主要功能](#主要功能)
 - [快速开始](#快速开始)
+  - [仅安装应用内看板插件（推荐）](#仅安装应用内看板插件推荐)
+  - [桌面端伴侣（已停止更新 · 历史归档）](#桌面端伴侣已停止更新--历史归档)
 - [日常使用与维护](#日常使用与维护)
 - [主要功能实现原理](#主要功能实现原理)
 - [本地构建与测试](#本地构建与测试)
@@ -95,13 +105,41 @@
 
 ## 快速开始
 
-### 系统要求
+### 仅安装应用内看板插件（推荐）
+
+无需安装 `Antigravity Pilot.app`，直接从独立的 [`plugin` 分支](https://github.com/TakeshiKaneshivo/antigravity-pilot-macos/tree/plugin) 安装官方 MCP Apps 看板插件（支持 macOS 13.0+ `arm64` & `x86_64` Universal，0 Token 刷新，安装后无需重启 Antigravity）：
+
+```bash
+TMP_DIR="$(mktemp -d)" && \
+git clone --depth 1 --branch plugin https://github.com/TakeshiKaneshivo/antigravity-pilot-macos.git "$TMP_DIR/antigravity-pilot" && \
+rm -rf "$TMP_DIR/antigravity-pilot/.git" && \
+agy plugin install "$TMP_DIR/antigravity-pilot" && \
+rm -rf "$TMP_DIR"
+```
+
+或直接克隆到 Antigravity 插件目录：
+
+```bash
+rm -rf ~/.gemini/config/plugins/antigravity-pilot && \
+git clone --depth 1 --branch plugin https://github.com/TakeshiKaneshivo/antigravity-pilot-macos.git ~/.gemini/config/plugins/antigravity-pilot
+```
+
+- **卸载插件**：`agy plugin uninstall antigravity-pilot` 或 `rm -rf ~/.gemini/config/plugins/antigravity-pilot`。
+- **说明**：未安装桌面端时，看板中的代理探测默认检测 `127.0.0.1:7890`；实时会话上下文、共享配额池与 52 周用量/账单功能均可独立正常运行。
+
+---
+
+### 桌面端伴侣（已停止更新 · 历史归档）
+
+> **提示**：由于新版本 Antigravity 已支持直接走系统代理，`Antigravity Pilot.app` 不再更新；但如果你仍需**菜单栏常驻指标与开机自启**、**运行中防休眠**及**任务/审批/配额/上下文系统通知**等桌面伴侣功能，仍然可以继续下载使用。
+
+#### 系统要求
 
 - **macOS 13.0 (Ventura) 及以上**（支持 Apple Silicon `arm64` 与 Intel `x86_64` Universal）
 - **Xcode Command Line Tools**（生成/重建本地代理副本时用于重签名，未安装可执行 `xcode-select --install`）
 - 本机已安装原版 **`/Applications/Antigravity.app`**（Release 包不含原版应用）
 
-### Step 1: 下载并安装 Antigravity Pilot.app
+#### Step 1: 下载并安装 Antigravity Pilot.app
 
 **方式 A：一键脚本安装（推荐，自动校验 SHA-256 并免浏览器隔离弹窗）**
 
@@ -126,14 +164,14 @@ brew install --cask antigravity-pilot
 > xattr -cr "/Applications/Antigravity Pilot.app"
 > ```
 
-### Step 2: 配置代理并启动
+#### Step 2: 配置代理并启动
 
 打开 `/Applications/Antigravity Pilot.app`，左侧边栏提供五个原生页面：**代理概览**、**实时监控**、**用量与账单**、**应用内插件**、**高级设置**。
 
 1. 默认即采用 **跟随系统代理**（自动读取 macOS 系统 SOCKS5/HTTP 代理）；如需独立端口，切换至 **手动配置**，在「配置方案 / 常用预设」中选择代理客户端（内置 `Clash 7890`、`Verge 7897`、`Clash 7891`、`Surge 6153`、`v2ray 10808`、`Sing-box 12334`、`SOCKS 1080` 7 组预设），或按需填写 Host、端口与可选 SOCKS5 用户名/密码（密码仅存入 macOS Keychain）。
 2. 确认三阶健康链全绿后，点击顶部卡片**右上角**的 **重建副本并启动**（已存在同版本副本时显示 **保存并极速启动**）。如需让终端里的 `agy` CLI 走同一代理，可直接在「核心代理配置」底部地址栏右侧点击 **复制 CLI**。
 
-### Step 3: Dock 单图标秒开与菜单栏常驻
+#### Step 3: Dock 单图标秒开与菜单栏常驻
 
 1. 代理版 Antigravity 启动后，右键 Dock 上正在运行的图标 → **「选项 → 在程序坞中保留」**（可将原版图标移出 Dock 以免误点）。
 2. 关闭 `Antigravity Pilot` 主窗口后缩入菜单栏（Dock 仅保留 Antigravity 单图标），显示 `② 148K  5h 39%` 等紧凑指标（可在「高级设置」按需开关、左右拖拽排序并切换图标左/右位置），点击展开快捷浮窗。
@@ -205,6 +243,9 @@ rm -rf "$HOME/.gemini/config/plugins/antigravity-pilot"
 
 # 运行 Web 类型检查、重编前端看板并打包 .dmg 与 latest.json（输出 SHA256）
 npm --prefix src/McpAppWeb run typecheck && ./build.sh --build-web --dmg
+
+# 打包独立应用内看板插件并通过 agy plugin validate --strict 校验（可选加 --sync-branch plugin）
+./scripts/build_plugin_bundle.sh --build-web
 ```
 
 - **构建参数**：`--native` 仅编本机架构；`--clean` 清理 `build/.cache` 冷重建；`--notes-file <path>` 传入发布说明。

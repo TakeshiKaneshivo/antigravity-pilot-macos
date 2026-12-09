@@ -9,6 +9,8 @@
   <img src="https://img.shields.io/badge/Arch-Universal%20(arm64%20%2B%20x86__64)-34C759?style=flat-square" alt="Universal arm64 + x86_64">
   <img src="https://img.shields.io/badge/Design-Zero--Intrusion-5856D6?style=flat-square" alt="Zero-Intrusion">
   <img src="https://img.shields.io/badge/License-MIT-gray?style=flat-square" alt="MIT License">
+  <img src="https://img.shields.io/badge/Desktop%20App-Discontinued-orange?style=flat-square" alt="Desktop App Discontinued">
+  <img src="https://img.shields.io/badge/Dashboard%20Plugin-Available-brightgreen?style=flat-square" alt="Dashboard Plugin Available">
 </p>
 
 <p align="center">
@@ -16,6 +18,12 @@
 </p>
 
 A **zero-intrusion**, 100% native macOS companion for Antigravity. Route Antigravity through your local proxy without enabling Clash TUN mode or modifying `/Applications/Antigravity.app`, while getting native live context monitoring, shared quota pools, token usage billing, and an official in-app dashboard.
+
+> [!IMPORTANT]
+> **Project Status**: Because newer versions of **Antigravity** natively support following the system proxy, the **`Antigravity Pilot.app` desktop companion is no longer updated** (the desktop sections below are kept for archival reference).
+>
+> - **Only need the monitor & billing dashboard**: The in-app dashboard plugin remains fully usable — install the standalone **[`plugin` branch](https://github.com/TakeshiKaneshivo/antigravity-pilot-macos/tree/plugin)** directly (live session context, shared quota pools, and 1-year usage & billing) without installing the desktop app.
+> - **Still need the desktop companion features**: If you still want **customizable menu bar live metrics (quota, context, running count) & launch at login**, **automatic system sleep prevention while sessions run (display may sleep)**, or **native macOS system notifications** (task completion/error, awaiting input/approval, low-quota `≤20%` warning & `≥80%` recovery alert, high-context `≥80%` or `>200K` warning), you can still download and use the desktop app from [Releases](https://github.com/TakeshiKaneshivo/antigravity-pilot-macos/releases) or follow the [Desktop App Companion](#desktop-app-companion-discontinued-archive) instructions below.
 
 ---
 
@@ -83,6 +91,8 @@ A **zero-intrusion**, 100% native macOS companion for Antigravity. Route Antigra
 - [Zero-Intrusion Design](#zero-intrusion-design)
 - [Key Features](#key-features)
 - [Quick Start](#quick-start)
+  - [Standalone In-App Dashboard Plugin (Recommended)](#standalone-in-app-dashboard-plugin-recommended)
+  - [Desktop App Companion (Discontinued, Archive)](#desktop-app-companion-discontinued-archive)
 - [Daily Usage & Maintenance](#daily-usage--maintenance)
 - [How It Works](#how-it-works)
 - [Build from Source & Local Test](#build-from-source--local-test)
@@ -95,13 +105,41 @@ A **zero-intrusion**, 100% native macOS companion for Antigravity. Route Antigra
 
 ## Quick Start
 
-### System Requirements
+### Standalone In-App Dashboard Plugin (Recommended)
+
+No `Antigravity Pilot.app` required — install the official MCP Apps dashboard plugin directly from the standalone [`plugin` branch](https://github.com/TakeshiKaneshivo/antigravity-pilot-macos/tree/plugin) (macOS 13.0+ `arm64` & `x86_64` Universal, 0-token refreshes, zero restart):
+
+```bash
+TMP_DIR="$(mktemp -d)" && \
+git clone --depth 1 --branch plugin https://github.com/TakeshiKaneshivo/antigravity-pilot-macos.git "$TMP_DIR/antigravity-pilot" && \
+rm -rf "$TMP_DIR/antigravity-pilot/.git" && \
+agy plugin install "$TMP_DIR/antigravity-pilot" && \
+rm -rf "$TMP_DIR"
+```
+
+Or clone directly into your Antigravity plugins folder:
+
+```bash
+rm -rf ~/.gemini/config/plugins/antigravity-pilot && \
+git clone --depth 1 --branch plugin https://github.com/TakeshiKaneshivo/antigravity-pilot-macos.git ~/.gemini/config/plugins/antigravity-pilot
+```
+
+- **Uninstall plugin**: `agy plugin uninstall antigravity-pilot` or `rm -rf ~/.gemini/config/plugins/antigravity-pilot`.
+- **Notes**: Without the desktop app installed, the proxy probe defaults to `127.0.0.1:7890`; live session context, shared quota pools, and the 52-week usage & billing dashboard all work independently.
+
+---
+
+### Desktop App Companion (Discontinued, Archive)
+
+> **Note**: Because newer versions of Antigravity support system proxy natively, `Antigravity Pilot.app` is no longer updated. However, if you still need desktop companion features such as **menu bar metrics & launch at login**, **preventing sleep while running**, and **system notifications (task, approval, quota, context)**, you can still download and use it.
+
+#### System Requirements
 
 - **macOS 13.0 (Ventura) or later** (Apple Silicon `arm64` and Intel `x86_64` Universal)
 - **Xcode Command Line Tools** (used for local `codesign` when creating/rebuilding the proxy copy; run `xcode-select --install` if needed)
 - Original **`/Applications/Antigravity.app`** installed (Releases do not bundle Google's app)
 
-### Step 1: Download and Install Antigravity Pilot.app
+#### Step 1: Download and Install Antigravity Pilot.app
 
 **Option A: One-line installer (recommended — verifies SHA-256 and avoids Gatekeeper quarantine prompts)**
 
@@ -126,14 +164,14 @@ Download `Antigravity-Pilot-v0.2.3-macOS13-universal.dmg` from [Releases](https:
 > xattr -cr "/Applications/Antigravity Pilot.app"
 > ```
 
-### Step 2: Configure Proxy and Launch
+#### Step 2: Configure Proxy and Launch
 
 Open `/Applications/Antigravity Pilot.app` to access five native tabs: **Proxy Overview**, **Live Monitor**, **Usage & Billing**, **In-App Plugin**, and **Settings**.
 
 1. **Follow System Proxy** is enabled by default (automatically reads active macOS SOCKS5/HTTP proxy settings). To configure custom ports or auth, switch to **Manual**, choose or create a **Profile** / **Preset** (`Clash 7890`, `Verge 7897`, `Clash 7891`, `Surge 6153`, `v2ray 10808`, `Sing-box 12334`, or `SOCKS 1080`), and optionally add SOCKS5 username/password credentials (stored in macOS Keychain).
 2. Once the 3-stage health chain turns green, click **Build & Launch** (or **Save & Quick Launch** when a matching copy exists) at the **top-right** of the hero card. To use the same proxy with `agy` CLI in Terminal, click **Copy CLI** inside the bottom address strip of **Core Proxy Settings**.
 
-### Step 3: Single-Icon Dock Launch & Menu Bar Companion
+#### Step 3: Single-Icon Dock Launch & Menu Bar Companion
 
 1. Once the proxied Antigravity opens, right-click its running Dock icon → **Options → Keep in Dock** (unpin the original icon to avoid launching it by mistake).
 2. Closing `Antigravity Pilot` minimizes it to the menu bar (keeping only Antigravity in the Dock), showing compact metrics like `② 148K  5h 39%` (toggle, drag-reorder, and switch icon left/right in **Settings**) with a quick popover.
@@ -205,6 +243,9 @@ Xcode Command Line Tools are required (`xcode-select --install`):
 
 # Typecheck web dashboard, rebuild HTML bundle, and package .dmg + latest.json (prints SHA256)
 npm --prefix src/McpAppWeb run typecheck && ./build.sh --build-web --dmg
+
+# Package standalone in-app dashboard plugin and run `agy plugin validate --strict` (optionally add `--sync-branch plugin`)
+./scripts/build_plugin_bundle.sh --build-web
 ```
 
 - **Build flags**: `--native` builds for host arch only; `--clean` wipes `build/.cache` for a cold rebuild; `--notes-file <path>` supplies release notes.
