@@ -1,7 +1,7 @@
 {
   "name": "antigravity-pilot",
   "displayName": "Antigravity Pilot",
-  "version": "0.2.3",
+  "version": "0.2.4",
   "description": "In-app proxy health diagnostics, live session context, shared model quota pools, and 1-year usage & billing dashboard for Antigravity on macOS.",
   "logo": "assets/logo.png",
   "author": {

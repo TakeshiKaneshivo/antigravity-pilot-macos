@@ -7,7 +7,7 @@
         "--html",
         "${PLUGIN_ROOT}/assets/dashboard.html",
         "--version",
-        "0.2.3"
+        "0.2.4"
       ],
       "env": {
         "DYLD_INSERT_LIBRARIES": ""
