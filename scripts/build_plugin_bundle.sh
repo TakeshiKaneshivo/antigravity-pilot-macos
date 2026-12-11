@@ -3,7 +3,7 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 OUT_DIR="$ROOT/build/plugin-bundle"
-PLUGIN_VERSION="${APP_VERSION:-0.2.3}"
+PLUGIN_VERSION="${APP_VERSION:-0.2.4}"
 GITHUB_REPO="${GITHUB_REPO:-TakeshiKaneshivo/antigravity-pilot-macos}"
 BUILD_WEB=0
 NATIVE_ONLY=0
@@ -18,7 +18,7 @@ Usage:
 
 Options:
   --out <dir>            Output directory for the standalone plugin bundle (default: build/plugin-bundle)
-  --version <ver>        Plugin version (default: APP_VERSION or 0.2.3)
+  --version <ver>        Plugin version (default: APP_VERSION or 0.2.4)
   --build-web            Rebuild src/McpAppWeb/dist/dashboard.html before packaging
   --native               Build antigravity-pilot-mcp for host CPU architecture only
   --skip-build           Reuse existing build/antigravity-pilot-mcp and dist/dashboard.html

@@ -267,7 +267,7 @@ enum AntigravityUpdateService {
         )
 
         let pilotVersion = (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String)?
-            .trimmingCharacters(in: .whitespacesAndNewlines) ?? "0.2.3"
+            .trimmingCharacters(in: .whitespacesAndNewlines) ?? "0.2.4"
         let candidates = AppUpdateService.candidateSessions(for: feedURL, config: config, timeoutResource: 25)
         var lastError: Error?
 

@@ -710,7 +710,7 @@ final class PilotMCPService: MCPServiceHandling, @unchecked Sendable {
 
 func parseArgs() -> (htmlPath: String?, version: String, hookEvent: PilotHookMode?, eventsFile: String?) {
     var htmlPath: String?
-    var version = "0.2.3"
+    var version = "0.2.4"
     var hookEvent: PilotHookMode?
     var eventsFile: String?
     let args = CommandLine.arguments
