@@ -1271,8 +1271,18 @@ function renderUsageTab(usage: UsageHistoryDTO | null): string {
 
   const cellSize = 13;
   const gap = 3;
-  const svgW = Math.max(1, weeks.length) * (cellSize + gap) - gap;
-  const svgH = 7 * (cellSize + gap) - gap;
+  const monthStep = cellSize + gap;
+  const selStroke = 1.3;
+  const selInset = selStroke / 2;
+  const cellRx = 3;
+  const svgW = Math.max(1, weeks.length) * monthStep - gap;
+  const svgH = 7 * monthStep - gap;
+  const monthLabelsHtml = buildMonthLabels(weeks).map((m) => {
+    const posStyle = weeks.length >= 2 && m.col >= weeks.length - 1
+      ? 'right:0;'
+      : `left:${(((m.col * monthStep) / svgW) * 100).toFixed(4)}%;`;
+    return `<span class="heatmap-month-label" style="${posStyle}">${m.label}</span>`;
+  }).join('');
 
   const recent = usage.recent14Days ?? [];
   const hoveredDay = recent.find((d) => d.dateKey === state.hoveredBarDate) ?? null;
@@ -1398,16 +1408,18 @@ function renderUsageTab(usage: UsageHistoryDTO | null): string {
             </div>
             <div class="heatmap-scroll">
               <div class="heatmap-track">
-                <div class="heatmap-months" style="grid-template-columns:repeat(${Math.max(1, weeks.length)}, minmax(0, 1fr));">
-                  ${buildMonthLabels(weeks).map((m) => `<span class="heatmap-month-label" style="grid-column:${m.col + 1} / span 4;">${m.label}</span>`).join('')}
+                <div class="heatmap-months">
+                  ${monthLabelsHtml}
                 </div>
                 <svg class="heatmap-svg" viewBox="0 0 ${svgW} ${svgH}">
                   ${weeks.map((col, ci) => col.map((cell, ri) => {
                     if (!cell) return '';
-                    const x = ci * (cellSize + gap);
-                    const y = ri * (cellSize + gap);
+                    const x = ci * monthStep;
+                    const y = ri * monthStep;
                     const isSelected = cell.dateKey === state.selectedHeatmapDate;
-                    return `<rect class="heatmap-cell" data-date="${escapeHtml(cell.dateKey)}" x="${x}" y="${y}" width="${cellSize}" height="${cellSize}" rx="3" fill="${heatmapFill(cell.level)}" ${isSelected ? 'stroke="var(--text-primary)" stroke-width="1.3"' : ''}><title>${cell.dateKey}: ${compactTokens(cell.totalTokens)} (${formatUSD(cell.estimatedCostUSD)})</title></rect>`;
+                    const baseRect = `<rect class="heatmap-cell" data-date="${escapeHtml(cell.dateKey)}" x="${x}" y="${y}" width="${cellSize}" height="${cellSize}" rx="${cellRx}" fill="${heatmapFill(cell.level)}"><title>${cell.dateKey}: ${compactTokens(cell.totalTokens)} (${formatUSD(cell.estimatedCostUSD)})</title></rect>`;
+                    if (!isSelected) return baseRect;
+                    return `${baseRect}<rect class="heatmap-cell-selected" x="${x + selInset}" y="${y + selInset}" width="${cellSize - selStroke}" height="${cellSize - selStroke}" rx="${cellRx - selInset}" fill="none" stroke="var(--text-primary)" stroke-width="${selStroke}" pointer-events="none" />`;
                   }).join('')).join('')}
                 </svg>
               </div>
@@ -1726,10 +1738,20 @@ function renderHourlyRhythmStrip(buckets: HourlyBucketDTO[]): string {
     `Пик ${peakHourStr} · ${compactTokensShort(peak.totalTokens)} (${peak.requestCount})`
   );
 
-  const barsHtml = normalized.map((b) => {
+  const svgW = 920;
+  const svgH = 52;
+  const padTop = 7;
+  const baseY = svgH - 1;
+  const usableH = baseY - padTop;
+  const stepX = svgW / 24;
+
+  const points = normalized.map((b, i) => {
     const metric = useTokens ? b.totalTokens : b.requestCount;
-    const isPeak = b.hour === peak.hour && metric > 0;
-    const hPct = metric > 0 ? Math.max(12, Math.round((metric / maxMetric) * 100)) : 6;
+    const ratio = maxMetric > 0 ? metric / maxMetric : 0;
+    const x = (i + 0.5) * stepX;
+    const y = baseY - ratio * usableH;
+    const xPct = (((i + 0.5) / 24) * 100).toFixed(4);
+    const yPct = ((y / svgH) * 100).toFixed(4);
     const hh = String(b.hour).padStart(2, '0');
     const tip = tr4(
       `${hh}:00–${hh}:59 · ${compactTokens(b.totalTokens)} · ${b.requestCount} 次 · ${formatUSD(b.estimatedCostUSD)}`,
@@ -1737,26 +1759,65 @@ function renderHourlyRhythmStrip(buckets: HourlyBucketDTO[]): string {
       `${hh}:00–${hh}:59 · ${compactTokens(b.totalTokens)} · ${b.requestCount} req · ${formatUSD(b.estimatedCostUSD)}`,
       `${hh}:00–${hh}:59 · ${compactTokens(b.totalTokens)} · ${b.requestCount} вызов. · ${formatUSD(b.estimatedCostUSD)}`
     );
-    return `
-      <div class="rhythm-bar-col" title="${escapeHtml(tip)}">
-        <div class="rhythm-bar ${metric > 0 ? 'has-val' : 'empty'} ${isPeak ? 'is-peak' : ''}" style="height:${hPct}%"></div>
-      </div>
-    `;
-  }).join('');
+    return { hour: b.hour, x, y, xPct, yPct, tip, isPeak: b.hour === peak.hour && metric > 0 };
+  });
+
+  const deltas = points.slice(0, -1).map((p, i) => points[i + 1].y - p.y);
+  const tangents = points.map((_, i) => {
+    if (i === 0) return deltas[0] ?? 0;
+    if (i === points.length - 1) return deltas[deltas.length - 1] ?? 0;
+    const d0 = deltas[i - 1];
+    const d1 = deltas[i];
+    if (d0 * d1 <= 0) return 0;
+    return (2 * d0 * d1) / (d0 + d1);
+  });
+
+  const lineCmds = [`M ${points[0].x.toFixed(2)} ${points[0].y.toFixed(2)}`];
+  for (let i = 0; i < points.length - 1; i += 1) {
+    const p1 = points[i];
+    const p2 = points[i + 1];
+    const c1x = p1.x + stepX / 3;
+    const c1y = p1.y + tangents[i] / 3;
+    const c2x = p2.x - stepX / 3;
+    const c2y = p2.y - tangents[i + 1] / 3;
+    lineCmds.push(`C ${c1x.toFixed(2)} ${c1y.toFixed(2)}, ${c2x.toFixed(2)} ${c2y.toFixed(2)}, ${p2.x.toFixed(2)} ${p2.y.toFixed(2)}`);
+  }
+  const linePath = lineCmds.join(' ');
+  const areaPath = `${linePath} L ${points[points.length - 1].x.toFixed(2)} ${baseY.toFixed(2)} L ${points[0].x.toFixed(2)} ${baseY.toFixed(2)} Z`;
+  const peakPt = points.find((p) => p.isPeak);
+
+  const hitsHtml = points.map((p) => `
+    <div class="rhythm-hit" data-rhythm-x="${p.xPct}" data-rhythm-y="${p.yPct}" data-rhythm-tip="${escapeHtml(p.tip)}" title="${escapeHtml(p.tip)}"></div>
+  `).join('');
 
   return `
     <div class="rhythm-strip">
       <div class="rhythm-head">
         <span class="rhythm-title">${tr('24h 活跃节律', '24h Activity Rhythm')}</span>
-        <span class="muted mono">${escapeHtml(peakMeta)}</span>
+        <span class="muted mono" data-rhythm-detail data-default="${escapeHtml(peakMeta)}">${escapeHtml(peakMeta)}</span>
       </div>
-      <div class="rhythm-bars">${barsHtml}</div>
+      <div class="rhythm-plot">
+        <svg class="rhythm-svg" viewBox="0 0 ${svgW} ${svgH}" preserveAspectRatio="none" aria-hidden="true">
+          <defs>
+            <linearGradient id="rhythmAreaGrad" x1="0" y1="0" x2="0" y2="1">
+              <stop offset="0%" stop-color="var(--trend-top)" stop-opacity="0.34" />
+              <stop offset="100%" stop-color="var(--trend-bottom)" stop-opacity="0.03" />
+            </linearGradient>
+          </defs>
+          <path d="${areaPath}" fill="url(#rhythmAreaGrad)" />
+          <path d="${linePath}" fill="none" stroke="var(--trend-top)" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" vector-effect="non-scaling-stroke" />
+        </svg>
+        ${peakPt ? `<span class="rhythm-peak-dot" style="left:${peakPt.xPct}%;top:${peakPt.yPct}%;"></span>` : ''}
+        <span class="rhythm-hover-line" data-rhythm-line></span>
+        <span class="rhythm-hover-dot" data-rhythm-dot></span>
+        <div class="rhythm-hits">${hitsHtml}</div>
+      </div>
       <div class="rhythm-axis mono">
-        <span>00</span>
-        <span>06</span>
-        <span>12</span>
-        <span>18</span>
-        <span>23</span>
+        <span style="grid-column:1">00</span>
+        <span style="grid-column:7">06</span>
+        <span style="grid-column:13">12</span>
+        <span style="grid-column:19">18</span>
+        <span style="grid-column:24">23</span>
       </div>
     </div>
   `;
@@ -1908,6 +1969,34 @@ document.addEventListener('mouseover', (e) => {
   const bar = target?.closest('.bar-item') as HTMLElement | null;
   if (bar?.dataset.barDate) {
     updateHoveredDailyBar(bar.dataset.barDate);
+  }
+  const hit = target?.closest('.rhythm-hit') as HTMLElement | null;
+  if (hit?.dataset.rhythmTip) {
+    const plot = hit.closest('.rhythm-plot');
+    const strip = hit.closest('.rhythm-strip');
+    const detail = strip?.querySelector<HTMLElement>('[data-rhythm-detail]');
+    const line = plot?.querySelector<HTMLElement>('[data-rhythm-line]');
+    const dot = plot?.querySelector<HTMLElement>('[data-rhythm-dot]');
+    if (detail) detail.textContent = hit.dataset.rhythmTip;
+    if (line && hit.dataset.rhythmX) line.style.left = `${hit.dataset.rhythmX}%`;
+    if (dot && hit.dataset.rhythmX && hit.dataset.rhythmY) {
+      dot.style.left = `${hit.dataset.rhythmX}%`;
+      dot.style.top = `${hit.dataset.rhythmY}%`;
+    }
+    plot?.classList.add('is-hovering');
+  }
+});
+
+document.addEventListener('mouseout', (e) => {
+  const target = e.target as HTMLElement | null;
+  const plot = target?.closest('.rhythm-plot') as HTMLElement | null;
+  if (!plot) return;
+  const related = e.relatedTarget as HTMLElement | null;
+  if (related && plot.contains(related)) return;
+  plot.classList.remove('is-hovering');
+  const detail = plot.closest('.rhythm-strip')?.querySelector<HTMLElement>('[data-rhythm-detail]');
+  if (detail?.dataset.default) {
+    detail.textContent = detail.dataset.default;
   }
 });
 
