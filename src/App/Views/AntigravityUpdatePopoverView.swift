@@ -8,6 +8,18 @@ struct AntigravityUpdatePopoverView: View {
     @ObservedObject var antigravityUpdateStore: AntigravityUpdateStore
     var onHideToMenuBar: () -> Void
 
+    private var target: ProxyTargetApp {
+        antigravityUpdateStore.target
+    }
+
+    private var targetName: String {
+        target.displayName
+    }
+
+    private var accentTint: Color {
+        target == .gemini ? .indigo : .teal
+    }
+
     private var installedSourceVersion: String {
         if case .available(let installed, _, _, _) = antigravityUpdateStore.state, !installed.isEmpty {
             return installed
@@ -16,7 +28,7 @@ struct AntigravityUpdatePopoverView: View {
             return installed
         }
         return RuntimeBuilder.readBundleShortVersion(
-            at: appModel.support.sourceApp.appendingPathComponent("Contents/Info.plist")
+            at: appModel.support.sourceApp(for: target).appendingPathComponent("Contents/Info.plist")
         )
     }
 
@@ -49,10 +61,10 @@ struct AntigravityUpdatePopoverView: View {
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 6) {
                     Text(L10n.t(
-                        zhHans: "Antigravity 更新",
-                        zhHant: "Antigravity 更新",
-                        en: "Antigravity Update",
-                        ru: "Обновление Antigravity",
+                        zhHans: "\(targetName) 更新",
+                        zhHant: "\(targetName) 更新",
+                        en: "\(targetName) Update",
+                        ru: "Обновление \(targetName)",
                         lang
                     ))
                     .font(.callout.weight(.semibold))
@@ -93,10 +105,10 @@ struct AntigravityUpdatePopoverView: View {
         case .idle:
             VStack(alignment: .leading, spacing: 8) {
                 Text(L10n.t(
-                    zhHans: "点击下方按钮检查原版 Antigravity 最新版本。",
-                    zhHant: "點擊下方按鈕檢查原版 Antigravity 最新版本。",
-                    en: "Check for the latest original Antigravity release.",
-                    ru: "Проверьте наличие новой версии оригинального Antigravity.",
+                    zhHans: "点击下方按钮检查原版 \(targetName) 最新版本。",
+                    zhHant: "點擊下方按鈕檢查原版 \(targetName) 最新版本。",
+                    en: "Check for the latest original \(targetName) release.",
+                    ru: "Проверьте наличие новой версии оригинального \(targetName).",
                     lang
                 ))
                 .font(.caption)
@@ -122,10 +134,10 @@ struct AntigravityUpdatePopoverView: View {
                 ProgressView()
                     .controlSize(.small)
                 Text(L10n.t(
-                    zhHans: "正在检查 Antigravity 更新...",
-                    zhHant: "正在檢查 Antigravity 更新...",
-                    en: "Checking Antigravity updates...",
-                    ru: "Проверка обновлений Antigravity...",
+                    zhHans: "正在检查 \(targetName) 更新...",
+                    zhHant: "正在檢查 \(targetName) 更新...",
+                    en: "Checking \(targetName) updates...",
+                    ru: "Проверка обновлений \(targetName)...",
                     lang
                 ))
                 .font(.callout)
@@ -142,10 +154,10 @@ struct AntigravityUpdatePopoverView: View {
                             .foregroundStyle(.green)
                         VStack(alignment: .leading, spacing: 2) {
                             Text(L10n.t(
-                                zhHans: "原版 Antigravity 已是最新",
-                                zhHant: "原版 Antigravity 已是最新",
-                                en: "Antigravity is up to date",
-                                ru: "Antigravity актуален",
+                                zhHans: "原版 \(targetName) 已是最新",
+                                zhHant: "原版 \(targetName) 已是最新",
+                                en: "\(targetName) is up to date",
+                                ru: "\(targetName) актуален",
                                 lang
                             ))
                             .font(.callout.weight(.medium))
@@ -163,10 +175,10 @@ struct AntigravityUpdatePopoverView: View {
             VStack(alignment: .leading, spacing: 9) {
                 HStack(alignment: .firstTextBaseline) {
                     Text(L10n.t(
-                        zhHans: "发现 Antigravity 新版 \(installedVersion) → \(manifest.version)",
-                        zhHant: "發現 Antigravity 新版 \(installedVersion) → \(manifest.version)",
-                        en: "Antigravity \(installedVersion) → \(manifest.version)",
-                        ru: "Antigravity \(installedVersion) → \(manifest.version)",
+                        zhHans: "发现 \(targetName) 新版 \(installedVersion) → \(manifest.version)",
+                        zhHant: "發現 \(targetName) 新版 \(installedVersion) → \(manifest.version)",
+                        en: "\(targetName) \(installedVersion) → \(manifest.version)",
+                        ru: "\(targetName) \(installedVersion) → \(manifest.version)",
                         lang
                     ))
                     .font(.system(.callout, design: .rounded).weight(.semibold))
@@ -190,7 +202,7 @@ struct AntigravityUpdatePopoverView: View {
 
                 HStack(spacing: 7) {
                     Button {
-                        appModel.config.skippedAntigravityVersion = nil
+                        appModel.config.setSkippedVersion(nil, for: target)
                         appModel.savePreferencesOnly()
                         antigravityUpdateStore.startUpdateAndRebuild(appModel: appModel) {
                             onHideToMenuBar()
@@ -207,16 +219,16 @@ struct AntigravityUpdatePopoverView: View {
                     }
                     .buttonStyle(.borderedProminent)
                     .controlSize(.small)
-                    .disabled(appModel.isWorking || antigravityUpdateStore.state.isBusy)
+                    .disabled(appModel.isAnyOperationBusy || antigravityUpdateStore.state.isBusy)
 
                     Button(L10n.t("忽略", "Ignore", lang)) {
-                        appModel.config.skippedAntigravityVersion = manifest.version
+                        appModel.config.setSkippedVersion(manifest.version, for: target)
                         appModel.savePreferencesOnly()
                         dismiss()
                     }
                     .buttonStyle(.bordered)
                     .controlSize(.small)
-                    .disabled(appModel.isWorking || antigravityUpdateStore.state.isBusy)
+                    .disabled(appModel.isAnyOperationBusy || antigravityUpdateStore.state.isBusy)
 
                     Spacer()
                 }
@@ -228,10 +240,10 @@ struct AntigravityUpdatePopoverView: View {
             VStack(alignment: .leading, spacing: 8) {
                 HStack {
                     Text(L10n.t(
-                        zhHans: "正在下载 Antigravity \(manifest.version)...",
-                        zhHant: "正在下載 Antigravity \(manifest.version)...",
-                        en: "Downloading Antigravity \(manifest.version)...",
-                        ru: "Загрузка Antigravity \(manifest.version)...",
+                        zhHans: "正在下载 \(targetName) \(manifest.version)...",
+                        zhHant: "正在下載 \(targetName) \(manifest.version)...",
+                        en: "Downloading \(targetName) \(manifest.version)...",
+                        ru: "Загрузка \(targetName) \(manifest.version)...",
                         lang
                     ))
                     .font(.callout.weight(.medium))
@@ -243,7 +255,7 @@ struct AntigravityUpdatePopoverView: View {
                     }
                 }
 
-                PilotLinearBar(fraction: fraction, tint: .teal, height: 7)
+                PilotLinearBar(fraction: fraction, tint: accentTint, height: 7)
 
                 HStack {
                     let downloadedStr = ByteCountFormatter.string(fromByteCount: downloaded, countStyle: .file)
@@ -267,10 +279,10 @@ struct AntigravityUpdatePopoverView: View {
                     .controlSize(.small)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(L10n.t(
-                        zhHans: "正在更新 Antigravity \(manifest.version)",
-                        zhHant: "正在更新 Antigravity \(manifest.version)",
-                        en: "Updating Antigravity \(manifest.version)",
-                        ru: "Обновление Antigravity \(manifest.version)",
+                        zhHans: "正在更新 \(targetName) \(manifest.version)",
+                        zhHant: "正在更新 \(targetName) \(manifest.version)",
+                        en: "Updating \(targetName) \(manifest.version)",
+                        ru: "Обновление \(targetName) \(manifest.version)",
                         lang
                     ))
                     .font(.callout.weight(.medium))
@@ -348,11 +360,11 @@ struct AntigravityUpdatePopoverView: View {
         case .upToDate:
             PilotStatusPill(text: L10n.t("已是最新", "Up to Date", lang), color: .green)
         case .available(_, let manifest, _, _):
-            PilotStatusPill(text: manifest.version, color: .teal)
+            PilotStatusPill(text: manifest.version, color: accentTint)
         case .downloading:
-            PilotStatusPill(text: L10n.t("下载中", "Downloading", lang), color: .teal)
+            PilotStatusPill(text: L10n.t("下载中", "Downloading", lang), color: accentTint)
         case .verifying, .replacingAndRebuilding:
-            PilotStatusPill(text: L10n.t("更新中", "Updating", lang), color: .teal)
+            PilotStatusPill(text: L10n.t("更新中", "Updating", lang), color: accentTint)
         case .readyForManualInstall:
             PilotStatusPill(text: L10n.t("待手动安装", "Manual Install", lang), color: .orange)
         case .failed:
@@ -363,10 +375,10 @@ struct AntigravityUpdatePopoverView: View {
     private var headerTint: Color {
         switch antigravityUpdateStore.state {
         case .upToDate: return .green
-        case .available, .downloading, .verifying, .replacingAndRebuilding: return .teal
+        case .available, .downloading, .verifying, .replacingAndRebuilding: return accentTint
         case .readyForManualInstall: return .orange
         case .failed: return .red
-        default: return .teal
+        default: return accentTint
         }
     }
 

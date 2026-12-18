@@ -4,6 +4,7 @@ struct AppVersion: Comparable, Equatable, Hashable, CustomStringConvertible, Sen
     let major: Int
     let minor: Int
     let patch: Int
+    let build: Int?
     let preRelease: [String]
     let rawNormalized: String
 
@@ -34,7 +35,7 @@ struct AppVersion: Comparable, Equatable, Hashable, CustomStringConvertible, Sen
         }
 
         let parts = coreString.split(separator: ".", omittingEmptySubsequences: false).map(String.init)
-        guard (1...3).contains(parts.count), parts.allSatisfy({ !$0.isEmpty }) else {
+        guard (1...4).contains(parts.count), parts.allSatisfy({ !$0.isEmpty }) else {
             return nil
         }
 
@@ -44,14 +45,25 @@ struct AppVersion: Comparable, Equatable, Hashable, CustomStringConvertible, Sen
             numbers.append(val)
         }
 
-        self.major = numbers[0]
-        self.minor = numbers.count > 1 ? numbers[1] : 0
-        self.patch = numbers.count > 2 ? numbers[2] : 0
+        let majorNum = numbers[0]
+        let minorNum = numbers.count > 1 ? numbers[1] : 0
+        let patchNum = numbers.count > 2 ? numbers[2] : 0
+        let buildNum: Int? = numbers.count > 3 ? numbers[3] : nil
+        self.major = majorNum
+        self.minor = minorNum
+        self.patch = patchNum
+        self.build = buildNum
         self.preRelease = preList
-        if preList.isEmpty {
-            self.rawNormalized = "\(self.major).\(self.minor).\(self.patch)"
+        let coreNormalized: String
+        if let buildNum {
+            coreNormalized = "\(majorNum).\(minorNum).\(patchNum).\(buildNum)"
         } else {
-            self.rawNormalized = "\(self.major).\(self.minor).\(self.patch)-\(preList.joined(separator: "."))"
+            coreNormalized = "\(majorNum).\(minorNum).\(patchNum)"
+        }
+        if preList.isEmpty {
+            self.rawNormalized = coreNormalized
+        } else {
+            self.rawNormalized = "\(coreNormalized)-\(preList.joined(separator: "."))"
         }
     }
 
@@ -63,6 +75,9 @@ struct AppVersion: Comparable, Equatable, Hashable, CustomStringConvertible, Sen
         if lhs.major != rhs.major { return lhs.major < rhs.major }
         if lhs.minor != rhs.minor { return lhs.minor < rhs.minor }
         if lhs.patch != rhs.patch { return lhs.patch < rhs.patch }
+        let lhsBuild = lhs.build ?? 0
+        let rhsBuild = rhs.build ?? 0
+        if lhsBuild != rhsBuild { return lhsBuild < rhsBuild }
 
         if lhs.preRelease.isEmpty && rhs.preRelease.isEmpty { return false }
         if lhs.preRelease.isEmpty { return false }
@@ -332,6 +347,7 @@ enum UpdateError: LocalizedError {
 enum UpdateCheckPolicy {
     static let pilotIntervalSeconds: TimeInterval = 6 * 3600
     static let antigravityIntervalSeconds: TimeInterval = 6 * 3600
+    static let geminiIntervalSeconds: TimeInterval = 6 * 3600
     static let heartbeatIntervalSeconds: TimeInterval = 30 * 60
     static let failureRetryIntervalSeconds: TimeInterval = 15 * 60
     static let maxConsecutiveSilentRetries: Int = 3

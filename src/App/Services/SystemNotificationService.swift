@@ -25,12 +25,14 @@ final class SystemNotificationService: NSObject, UNUserNotificationCenterDelegat
     private var onOpenMonitorTab: (() -> Void)?
     private var onOpenUpdatePopover: (() -> Void)?
     private var onOpenProxyTab: (() -> Void)?
+    private var onOpenGeminiUpdate: (() -> Void)?
     private var onWillFocusAntigravity: (() -> Void)?
     private var darwinNotifyToken: Int32 = NOTIFY_TOKEN_INVALID
     private var hookEventDarwinToken: Int32 = NOTIFY_TOKEN_INVALID
     private var recentNotificationDates: [String: Date] = [:]
     private let lastNotifiedPilotVersionKey = "pilot.lastNotifiedPilotUpdateVersion"
     private let lastNotifiedAntigravityVersionKey = "pilot.lastNotifiedAntigravityUpdateVersion"
+    private let lastNotifiedGeminiVersionKey = "pilot.lastNotifiedGeminiUpdateVersion"
     nonisolated private static let externalFocusLock = NSLock()
     nonisolated(unsafe) private static var suppressReopenUntilEpoch: Double = 0
 
@@ -110,12 +112,14 @@ final class SystemNotificationService: NSObject, UNUserNotificationCenterDelegat
         onOpenMonitorTab: (() -> Void)? = nil,
         onOpenUpdatePopover: (() -> Void)? = nil,
         onOpenProxyTab: (() -> Void)? = nil,
+        onOpenGeminiUpdate: (() -> Void)? = nil,
         onWillFocusAntigravity: (() -> Void)? = nil
     ) {
         self.onOpenMainWindow = onOpenMainWindow
         self.onOpenMonitorTab = onOpenMonitorTab
         self.onOpenUpdatePopover = onOpenUpdatePopover
         self.onOpenProxyTab = onOpenProxyTab
+        self.onOpenGeminiUpdate = onOpenGeminiUpdate
         self.onWillFocusAntigravity = onWillFocusAntigravity
         if Self.isRunningInAppBundle {
             UNUserNotificationCenter.current().delegate = self
@@ -705,6 +709,46 @@ final class SystemNotificationService: NSObject, UNUserNotificationCenterDelegat
         )
     }
 
+    func postGeminiUpdateAvailable(
+        installedVersion: String,
+        newVersion: String,
+        skippedVersion: String?,
+        lang: AppLanguage
+    ) {
+        let trimmed = newVersion.trimmingCharacters(in: .whitespacesAndNewlines)
+        let lastNotified = UserDefaults.standard.string(forKey: lastNotifiedGeminiVersionKey)
+        guard Self.shouldNotifyVersionUpdate(
+            version: trimmed,
+            skippedVersion: skippedVersion,
+            lastNotifiedVersion: lastNotified
+        ) else {
+            return
+        }
+        UserDefaults.standard.set(trimmed, forKey: lastNotifiedGeminiVersionKey)
+
+        let subtitle = L10n.t(
+            zhHans: "发现 Gemini 新版本 \(trimmed)",
+            zhHant: "發現 Gemini 新版本 \(trimmed)",
+            en: "Gemini \(trimmed) Available",
+            ru: "Доступен Gemini \(trimmed)",
+            lang
+        )
+        let body = L10n.t(
+            zhHans: "当前 \(installedVersion) → \(trimmed)，点击前往代理概览一键更新并重建副本。",
+            zhHant: "目前 \(installedVersion) → \(trimmed)，點擊前往代理概覽一鍵更新並重建副本。",
+            en: "Current \(installedVersion) → \(trimmed). Click to update and rebuild runtime in Proxy Overview.",
+            ru: "Текущая \(installedVersion) → \(trimmed). Нажмите для обновления в обзоре прокси.",
+            lang
+        )
+        postGenericNotification(
+            identifier: "pilot.gemini-update.\(trimmed)",
+            title: "Antigravity Pilot",
+            subtitle: subtitle,
+            body: body,
+            action: "openGeminiUpdate"
+        )
+    }
+
     nonisolated func userNotificationCenter(
         _ center: UNUserNotificationCenter,
         willPresent notification: UNNotification,
@@ -741,6 +785,12 @@ final class SystemNotificationService: NSObject, UNUserNotificationCenterDelegat
             case "openProxyTab":
                 if let onOpenProxyTab = self.onOpenProxyTab {
                     onOpenProxyTab()
+                } else {
+                    self.onOpenMainWindow?()
+                }
+            case "openGeminiUpdate":
+                if let onOpenGeminiUpdate = self.onOpenGeminiUpdate {
+                    onOpenGeminiUpdate()
                 } else {
                     self.onOpenMainWindow?()
                 }

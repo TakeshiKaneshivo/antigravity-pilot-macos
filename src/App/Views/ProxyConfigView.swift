@@ -6,6 +6,7 @@ struct ProxyConfigView: View {
     @Environment(\.colorScheme) private var colorScheme
     @ObservedObject var appModel: AppModel
     @ObservedObject var antigravityUpdateStore: AntigravityUpdateStore
+    @ObservedObject var geminiUpdateStore: AntigravityUpdateStore
     var onHideToMenuBar: () -> Void
     var onOpenTab: (MainTab) -> Void
 
@@ -43,8 +44,20 @@ struct ProxyConfigView: View {
     @State private var didCopyCLI = false
     @State private var cliCopyFlashTask: Task<Void, Never>?
 
+    private var activeTargetUpdateStore: AntigravityUpdateStore {
+        appModel.selectedTarget == .gemini ? geminiUpdateStore : antigravityUpdateStore
+    }
+
+    private func updateStore(for target: ProxyTargetApp) -> AntigravityUpdateStore {
+        target == .gemini ? geminiUpdateStore : antigravityUpdateStore
+    }
+
+    private func hasActionableUpdate(for target: ProxyTargetApp) -> Bool {
+        updateStore(for: target).hasActionableUpdate(skippedVersion: appModel.config.skippedVersion(for: target))
+    }
+
     private var isBusy: Bool {
-        appModel.isWorking || antigravityUpdateStore.state.isBusy
+        appModel.isWorking || antigravityUpdateStore.state.isBusy || geminiUpdateStore.state.isBusy
     }
 
     private var activeProfile: ProxyProfile? {
@@ -225,24 +238,23 @@ struct ProxyConfigView: View {
             appModel.refreshRuntimeStatus()
         }
         .onChange(of: antigravityUpdateStore.state) { newState in
-            if case .failed = newState {
-                activeAntigravityPopover = .error
-            } else {
-                switch newState {
-                case .checking, .available, .downloading, .verifying, .replacingAndRebuilding:
-                    activeAntigravityPopover = nil
-                default:
-                    if activeAntigravityPopover == .error {
-                        activeAntigravityPopover = nil
-                    }
-                }
-            }
+            guard appModel.selectedTarget == .antigravity else { return }
+            handleTargetUpdateStateChange(newState)
         }
         .onChange(of: antigravityUpdateStore.manualUpToDateEventCount) { _ in
-            appModel.refreshRuntimeStatus()
-            if appModel.runtimeStatusKind == .updateNeeded || appModel.runtimeStatusKind == .notBuilt {
-                activeAntigravityPopover = .upToDateNeedsRebuild
-            }
+            guard appModel.selectedTarget == .antigravity else { return }
+            handleTargetManualUpToDate()
+        }
+        .onChange(of: geminiUpdateStore.state) { newState in
+            guard appModel.selectedTarget == .gemini else { return }
+            handleTargetUpdateStateChange(newState)
+        }
+        .onChange(of: geminiUpdateStore.manualUpToDateEventCount) { _ in
+            guard appModel.selectedTarget == .gemini else { return }
+            handleTargetManualUpToDate()
+        }
+        .onChange(of: appModel.selectedTarget) { _ in
+            activeAntigravityPopover = nil
         }
         .onChange(of: appModel.isWorking) { working in
             if working {
@@ -283,6 +295,8 @@ struct ProxyConfigView: View {
         HStack(spacing: 2) {
             ForEach(ProxyTargetApp.allCases) { target in
                 let isSelected = appModel.selectedTarget == target
+                let showUpdateDot = !isSelected && hasActionableUpdate(for: target)
+                let updateDotColor: Color = target == .gemini ? .indigo : .teal
                 Button {
                     if !isSelected {
                         withAnimation(.easeOut(duration: 0.14)) {
@@ -308,6 +322,13 @@ struct ProxyConfigView: View {
                             .foregroundStyle(isSelected ? .primary : .secondary)
                             .lineLimit(1)
                             .fixedSize(horizontal: true, vertical: false)
+
+                        if showUpdateDot {
+                            Circle()
+                                .fill(updateDotColor)
+                                .frame(width: 5.5, height: 5.5)
+                                .transition(.scale.combined(with: .opacity))
+                        }
                     }
                     .padding(.horizontal, 9)
                     .padding(.vertical, 4)
@@ -332,6 +353,7 @@ struct ProxyConfigView: View {
                 }
                 .buttonStyle(.plain)
                 .disabled(isBusy)
+                .help(switcherHelpText(for: target, hasUpdate: showUpdateDot))
                 .accessibilityAddTraits(isSelected ? .isSelected : [])
             }
         }
@@ -476,9 +498,7 @@ struct ProxyConfigView: View {
                                     .lineLimit(1)
                                     .truncationMode(.tail)
 
-                                if appModel.selectedTarget == .antigravity {
-                                    antigravityCheckButton
-                                }
+                                antigravityCheckButton
 
                                 if appModel.runtimeStatusKind != .missingSource {
                                     Text("·")
@@ -2150,10 +2170,48 @@ struct ProxyConfigView: View {
         }
     }
 
+    private func handleTargetUpdateStateChange(_ newState: AntigravityUpdateState) {
+        if case .failed = newState {
+            activeAntigravityPopover = .error
+        } else {
+            switch newState {
+            case .checking, .available, .downloading, .verifying, .replacingAndRebuilding:
+                activeAntigravityPopover = nil
+            default:
+                if activeAntigravityPopover == .error {
+                    activeAntigravityPopover = nil
+                }
+            }
+        }
+    }
+
+    private func handleTargetManualUpToDate() {
+        appModel.refreshRuntimeStatus()
+        if appModel.runtimeStatusKind == .updateNeeded || appModel.runtimeStatusKind == .notBuilt {
+            activeAntigravityPopover = .upToDateNeedsRebuild
+        }
+    }
+
+    private func switcherHelpText(for target: ProxyTargetApp, hasUpdate: Bool) -> String {
+        guard hasUpdate, let manifest = updateStore(for: target).state.activeManifest else {
+            return ""
+        }
+        return L10n.t(
+            zhHans: "发现 \(target.displayName) 新版 \(manifest.version)，点击切换查看",
+            zhHant: "發現 \(target.displayName) 新版 \(manifest.version)，點擊切換查看",
+            en: "\(target.displayName) \(manifest.version) available — click to switch",
+            ru: "Доступен \(target.displayName) \(manifest.version) — нажмите для переключения",
+            lang
+        )
+    }
+
     @ViewBuilder
     private var antigravityCheckButton: some View {
+        let store = activeTargetUpdateStore
+        let target = appModel.selectedTarget
+        let availableTint: Color = target == .gemini ? .indigo : .blue
         HStack(spacing: 0) {
-            switch antigravityUpdateStore.state {
+            switch store.state {
             case .downloading, .verifying, .replacingAndRebuilding:
                 EmptyView()
             case .checking:
@@ -2162,23 +2220,27 @@ struct ProxyConfigView: View {
             default:
                 if appModel.runtimeStatusKind != .missingSource {
                     Button {
-                        if case .failed = antigravityUpdateStore.state {
+                        if case .failed = store.state {
                             activeAntigravityPopover = (activeAntigravityPopover == .error ? nil : .error)
-                        } else if case .available = antigravityUpdateStore.state {
-                            antigravityUpdateStore.requestOpenUpdatePopover()
-                        } else if case .readyForManualInstall = antigravityUpdateStore.state {
-                            antigravityUpdateStore.requestOpenUpdatePopover()
-                        } else {
-                            appModel.refreshRuntimeStatus()
-                            if appModel.config.skippedAntigravityVersion != nil {
-                                appModel.config.skippedAntigravityVersion = nil
+                        } else if case .available(_, let manifest, _, _) = store.state {
+                            if appModel.config.skippedVersion(for: target) == manifest.version {
+                                appModel.config.setSkippedVersion(nil, for: target)
                                 appModel.savePreferencesOnly()
                             }
-                            antigravityUpdateStore.checkForUpdates(config: appModel.config, userInitiated: true)
+                            store.requestOpenUpdatePopover()
+                        } else if case .readyForManualInstall = store.state {
+                            store.requestOpenUpdatePopover()
+                        } else {
+                            appModel.refreshRuntimeStatus()
+                            if appModel.config.skippedVersion(for: target) != nil {
+                                appModel.config.setSkippedVersion(nil, for: target)
+                                appModel.savePreferencesOnly()
+                            }
+                            store.checkForUpdates(config: appModel.config, userInitiated: true)
                         }
                     } label: {
                         HStack(spacing: 3) {
-                            switch antigravityUpdateStore.state {
+                            switch store.state {
                             case .upToDate where appModel.runtimeStatusKind == .ready:
                                 Image(systemName: "checkmark.circle.fill")
                                     .foregroundStyle(.green)
@@ -2197,7 +2259,7 @@ struct ProxyConfigView: View {
                                 .foregroundStyle(.green)
                             case .available:
                                 Image(systemName: "arrow.down.circle.fill")
-                                    .foregroundStyle(.blue)
+                                    .foregroundStyle(availableTint)
                             case .failed:
                                 Image(systemName: "exclamationmark.circle.fill")
                                     .foregroundStyle(.red)
@@ -2238,34 +2300,44 @@ struct ProxyConfigView: View {
     }
 
     private var antigravityCheckButtonHelp: String {
-        switch antigravityUpdateStore.state {
+        let name = appModel.selectedTarget.displayName
+        switch activeTargetUpdateStore.state {
         case .failed:
-            return L10n.t("Antigravity 更新失败", "Antigravity Update Failed", lang)
+            return L10n.t("\(name) 更新失败", "\(name) Update Failed", lang)
+        case .available(_, let manifest, _, _):
+            return L10n.t(
+                zhHans: "发现 \(name) 新版 \(manifest.version)（点击查看或更新）",
+                zhHant: "發現 \(name) 新版 \(manifest.version)（點擊查看或更新）",
+                en: "\(name) \(manifest.version) available (click to view or update)",
+                ru: "Доступен \(name) \(manifest.version) (нажмите для обновления)",
+                lang
+            )
         case .upToDate(let installedVersion, _, _):
             if appModel.runtimeStatusKind == .ready {
                 return L10n.t(
-                    zhHans: "原版 Antigravity \(installedVersion) 已是官方最新（点击重新检查）",
-                    zhHant: "原版 Antigravity \(installedVersion) 已是官方最新（點擊重新檢查）",
-                    en: "Original Antigravity \(installedVersion) is up to date (click to re-check)",
-                    ru: "Оригинал Antigravity \(installedVersion) актуален (нажмите для повторной проверки)",
+                    zhHans: "原版 \(name) \(installedVersion) 已是官方最新（点击重新检查）",
+                    zhHant: "原版 \(name) \(installedVersion) 已是官方最新（點擊重新檢查）",
+                    en: "Original \(name) \(installedVersion) is up to date (click to re-check)",
+                    ru: "Оригинал \(name) \(installedVersion) актуален (нажмите для повторной проверки)",
                     lang
                 )
             }
             return L10n.t(
-                zhHans: "原版 Antigravity \(installedVersion) 已是官方最新，但代理副本仍需重建同步（点击重新检查）",
-                zhHant: "原版 Antigravity \(installedVersion) 已是官方最新，但代理副本仍需重建同步（點擊重新檢查）",
-                en: "Original Antigravity \(installedVersion) is up to date, but the runtime copy needs a rebuild (click to re-check)",
-                ru: "Оригинал Antigravity \(installedVersion) актуален, но копию нужно пересобрать (нажмите для проверки)",
+                zhHans: "原版 \(name) \(installedVersion) 已是官方最新，但代理副本仍需重建同步（点击重新检查）",
+                zhHant: "原版 \(name) \(installedVersion) 已是官方最新，但代理副本仍需重建同步（點擊重新檢查）",
+                en: "Original \(name) \(installedVersion) is up to date, but the runtime copy needs a rebuild (click to re-check)",
+                ru: "Оригинал \(name) \(installedVersion) актуален, но копию нужно пересобрать (нажмите для проверки)",
                 lang
             )
         default:
-            return L10n.t("检查 Antigravity 官方更新", "Check for Antigravity updates", lang)
+            return L10n.t("检查 \(name) 官方更新", "Check for \(name) updates", lang)
         }
     }
 
     private var antigravityUpToDatePopover: some View {
+        let name = appModel.selectedTarget.displayName
         let installedVersion: String = {
-            if case .upToDate(let version, _, _) = antigravityUpdateStore.state {
+            if case .upToDate(let version, _, _) = activeTargetUpdateStore.state {
                 return version
             }
             return ""
@@ -2275,20 +2347,20 @@ struct ProxyConfigView: View {
                 Image(systemName: "checkmark.circle.fill")
                     .foregroundStyle(.green)
                 Text(L10n.t(
-                    zhHans: "原版 Antigravity 已是最新",
-                    zhHant: "原版 Antigravity 已是最新",
-                    en: "Antigravity Source Is Up to Date",
-                    ru: "Оригинал Antigravity актуален",
+                    zhHans: "原版 \(name) 已是最新",
+                    zhHant: "原版 \(name) 已是最新",
+                    en: "\(name) Source Is Up to Date",
+                    ru: "Оригинал \(name) актуален",
                     lang
                 ))
                 .font(.callout.weight(.semibold))
             }
 
             Text(L10n.t(
-                zhHans: "原版 Antigravity \(installedVersion) 已是官方最新版本。如需将代理副本同步至最新原版，请点击下方按钮重建副本并启动。",
-                zhHant: "原版 Antigravity \(installedVersion) 已是官方最新版本。如需將代理副本同步至最新原版，請點擊下方按鈕重建副本並啟動。",
-                en: "Original Antigravity \(installedVersion) is already the latest official release. Click below to rebuild and sync the runtime copy.",
-                ru: "Оригинальный Antigravity \(installedVersion) уже обновлён до последней версии. Нажмите ниже, чтобы пересобрать и синхронизировать копию.",
+                zhHans: "原版 \(name) \(installedVersion) 已是官方最新版本。如需将代理副本同步至最新原版，请点击下方按钮重建副本并启动。",
+                zhHant: "原版 \(name) \(installedVersion) 已是官方最新版本。如需將代理副本同步至最新原版，請點擊下方按鈕重建副本並啟動。",
+                en: "Original \(name) \(installedVersion) is already the latest official release. Click below to rebuild and sync the runtime copy.",
+                ru: "Оригинальный \(name) \(installedVersion) уже обновлён до последней версии. Нажмите ниже, чтобы пересобрать и синхронизировать копию.",
                 lang
             ))
             .font(.caption)
@@ -2323,15 +2395,17 @@ struct ProxyConfigView: View {
     }
 
     private var antigravityErrorPopover: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        let name = appModel.selectedTarget.displayName
+        let store = activeTargetUpdateStore
+        return VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 7) {
                 Image(systemName: "exclamationmark.triangle.fill")
                     .foregroundStyle(.red)
-                Text(L10n.t("Antigravity 更新失败", "Antigravity Update Failed", lang))
+                Text(L10n.t("\(name) 更新失败", "\(name) Update Failed", lang))
                     .font(.callout.weight(.semibold))
             }
 
-            if case .failed(let message, _) = antigravityUpdateStore.state {
+            if case .failed(let message, _) = store.state {
                 Text(message)
                     .font(.caption)
                     .foregroundStyle(.secondary)
@@ -2343,14 +2417,14 @@ struct ProxyConfigView: View {
                 Spacer()
                 Button(L10n.t("关闭", "Dismiss", lang)) {
                     activeAntigravityPopover = nil
-                    antigravityUpdateStore.dismissFailure()
+                    store.dismissFailure()
                 }
                 .controlSize(.small)
                 .buttonStyle(.bordered)
 
                 Button(L10n.t("重试", "Retry", lang)) {
                     activeAntigravityPopover = nil
-                    antigravityUpdateStore.checkForUpdates(config: appModel.config, userInitiated: true)
+                    store.checkForUpdates(config: appModel.config, userInitiated: true)
                 }
                 .controlSize(.small)
                 .buttonStyle(.borderedProminent)

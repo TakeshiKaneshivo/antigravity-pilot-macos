@@ -354,6 +354,7 @@ struct ProxyConfig: Codable, Equatable {
     var autoCheckUpdates: Bool
     var skippedUpdateVersion: String?
     var skippedAntigravityVersion: String?
+    var skippedGeminiVersion: String?
     var preventSleepWhileRunning: Bool
     var notifyOnTaskComplete: Bool
     var notifyOnApprovalNeeded: Bool
@@ -381,6 +382,20 @@ struct ProxyConfig: Codable, Equatable {
         switch target {
         case .antigravity: runtimeIconStyle = style
         case .gemini: geminiRuntimeIconStyle = style
+        }
+    }
+
+    func skippedVersion(for target: ProxyTargetApp) -> String? {
+        switch target {
+        case .antigravity: return skippedAntigravityVersion
+        case .gemini: return skippedGeminiVersion
+        }
+    }
+
+    mutating func setSkippedVersion(_ version: String?, for target: ProxyTargetApp) {
+        switch target {
+        case .antigravity: skippedAntigravityVersion = version
+        case .gemini: skippedGeminiVersion = version
         }
     }
 
@@ -484,6 +499,7 @@ struct ProxyConfig: Codable, Equatable {
         autoCheckUpdates: true,
         skippedUpdateVersion: nil,
         skippedAntigravityVersion: nil,
+        skippedGeminiVersion: nil,
         preventSleepWhileRunning: true,
         notifyOnTaskComplete: true,
         notifyOnApprovalNeeded: true,
@@ -522,6 +538,7 @@ struct ProxyConfig: Codable, Equatable {
         autoCheckUpdates: Bool = true,
         skippedUpdateVersion: String? = nil,
         skippedAntigravityVersion: String? = nil,
+        skippedGeminiVersion: String? = nil,
         preventSleepWhileRunning: Bool = true,
         notifyOnTaskComplete: Bool = true,
         notifyOnApprovalNeeded: Bool = true,
@@ -558,6 +575,7 @@ struct ProxyConfig: Codable, Equatable {
         self.autoCheckUpdates = autoCheckUpdates
         self.skippedUpdateVersion = skippedUpdateVersion
         self.skippedAntigravityVersion = skippedAntigravityVersion
+        self.skippedGeminiVersion = skippedGeminiVersion
         self.preventSleepWhileRunning = preventSleepWhileRunning
         self.notifyOnTaskComplete = notifyOnTaskComplete
         self.notifyOnApprovalNeeded = notifyOnApprovalNeeded
@@ -607,6 +625,7 @@ struct ProxyConfig: Codable, Equatable {
         case autoCheckUpdates
         case skippedUpdateVersion
         case skippedAntigravityVersion
+        case skippedGeminiVersion
         case preventSleepWhileRunning
         case notifyOnTaskComplete
         case notifyOnApprovalNeeded
@@ -657,6 +676,7 @@ struct ProxyConfig: Codable, Equatable {
         autoCheckUpdates = try container.decodeIfPresent(Bool.self, forKey: .autoCheckUpdates) ?? true
         skippedUpdateVersion = try container.decodeIfPresent(String.self, forKey: .skippedUpdateVersion)
         skippedAntigravityVersion = try container.decodeIfPresent(String.self, forKey: .skippedAntigravityVersion)
+        skippedGeminiVersion = try container.decodeIfPresent(String.self, forKey: .skippedGeminiVersion)
         preventSleepWhileRunning = try container.decodeIfPresent(Bool.self, forKey: .preventSleepWhileRunning) ?? true
         notifyOnTaskComplete = try container.decodeIfPresent(Bool.self, forKey: .notifyOnTaskComplete) ?? true
         notifyOnApprovalNeeded = try container.decodeIfPresent(Bool.self, forKey: .notifyOnApprovalNeeded) ?? true
@@ -709,6 +729,7 @@ struct ProxyConfig: Codable, Equatable {
         try container.encode(autoCheckUpdates, forKey: .autoCheckUpdates)
         try container.encodeIfPresent(skippedUpdateVersion, forKey: .skippedUpdateVersion)
         try container.encodeIfPresent(skippedAntigravityVersion, forKey: .skippedAntigravityVersion)
+        try container.encodeIfPresent(skippedGeminiVersion, forKey: .skippedGeminiVersion)
         try container.encode(preventSleepWhileRunning, forKey: .preventSleepWhileRunning)
         try container.encode(notifyOnTaskComplete, forKey: .notifyOnTaskComplete)
         try container.encode(notifyOnApprovalNeeded, forKey: .notifyOnApprovalNeeded)

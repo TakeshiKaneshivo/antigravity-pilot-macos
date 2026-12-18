@@ -124,6 +124,17 @@ struct AppSupport {
         updatesDirectory.appendingPathComponent("Antigravity", isDirectory: true)
     }
 
+    var geminiUpdatesDirectory: URL {
+        updatesDirectory.appendingPathComponent("Gemini", isDirectory: true)
+    }
+
+    func updatesDirectory(for target: ProxyTargetApp) -> URL {
+        switch target {
+        case .antigravity: return antigravityUpdatesDirectory
+        case .gemini: return geminiUpdatesDirectory
+        }
+    }
+
     var antigravitySharedPendingZipURL: URL {
         FileManager.default.homeDirectoryForCurrentUser
             .appendingPathComponent("Library/Caches/com.google.antigravity/pending/Antigravity.zip")

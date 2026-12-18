@@ -11,6 +11,7 @@ struct MenuBarPopoverView: View {
     @ObservedObject var monitorStore: MonitorStore
     @ObservedObject var updateStore: UpdateStore
     @ObservedObject var antigravityUpdateStore: AntigravityUpdateStore
+    @ObservedObject var geminiUpdateStore: AntigravityUpdateStore
     @ObservedObject var powerAssertionService: PowerAssertionService
     var onOpenMainWindow: () -> Void
     var onOpenUpdatePopover: () -> Void
@@ -823,7 +824,7 @@ struct MenuBarPopoverView: View {
             }
             .buttonStyle(.bordered)
             .controlSize(.small)
-            .disabled(appModel.isAnyOperationBusy || antigravityUpdateStore.state.isBusy)
+            .disabled(appModel.isAnyOperationBusy || antigravityUpdateStore.state.isBusy || geminiUpdateStore.state.isBusy)
 
             Spacer()
 

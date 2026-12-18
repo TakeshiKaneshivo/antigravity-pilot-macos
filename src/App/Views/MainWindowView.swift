@@ -80,6 +80,7 @@ struct MainWindowView: View {
     @ObservedObject var monitorStore: MonitorStore
     @ObservedObject var updateStore: UpdateStore
     @ObservedObject var antigravityUpdateStore: AntigravityUpdateStore
+    @ObservedObject var geminiUpdateStore: AntigravityUpdateStore
     var onHideToMenuBar: () -> Void
 
     private static let sidebarCollapsedKey = "pilot.sidebarCollapsed"
@@ -91,6 +92,7 @@ struct MainWindowView: View {
     @State private var showUpdatePopover = false
     @State private var showHeaderUpdatePopover = false
     @State private var showAntigravityUpdatePopover = false
+    @State private var showGeminiUpdatePopover = false
     @State private var isHoveringVersion = false
     @State private var isSidebarCollapsed: Bool = UserDefaults.standard.bool(forKey: "pilot.sidebarCollapsed")
 
@@ -132,6 +134,7 @@ struct MainWindowView: View {
                             ProxyConfigView(
                                 appModel: appModel,
                                 antigravityUpdateStore: antigravityUpdateStore,
+                                geminiUpdateStore: geminiUpdateStore,
                                 onHideToMenuBar: onHideToMenuBar,
                                 onOpenTab: { selectedTab = $0 }
                             )
@@ -191,7 +194,24 @@ struct MainWindowView: View {
             }
         }
         .onChange(of: antigravityUpdateStore.openPopoverRequestCount) { _ in
-            showAntigravityUpdatePopover = true
+            if let manifest = antigravityUpdateStore.state.activeManifest,
+               appModel.config.skippedAntigravityVersion == manifest.version {
+                appModel.config.skippedAntigravityVersion = nil
+                appModel.savePreferencesOnly()
+            }
+            DispatchQueue.main.async {
+                showAntigravityUpdatePopover = true
+            }
+        }
+        .onChange(of: geminiUpdateStore.openPopoverRequestCount) { _ in
+            if let manifest = geminiUpdateStore.state.activeManifest,
+               appModel.config.skippedGeminiVersion == manifest.version {
+                appModel.config.skippedGeminiVersion = nil
+                appModel.savePreferencesOnly()
+            }
+            DispatchQueue.main.async {
+                showGeminiUpdatePopover = true
+            }
         }
     }
 
@@ -421,7 +441,10 @@ struct MainWindowView: View {
     private var contentHeader: some View {
         let pilotBadge = pilotUpdateHeaderBadge
         let agBadge = antigravityUpdateHeaderBadge
-        let hasTrailingActions = pilotBadge != nil || agBadge != nil || selectedTab == .proxy
+        let gmBadge = geminiUpdateHeaderBadge
+        let showAgBadge = agBadge != nil && (selectedTab != .proxy || appModel.selectedTarget == .antigravity)
+        let showGmBadge = gmBadge != nil && (selectedTab != .proxy || appModel.selectedTarget == .gemini)
+        let hasTrailingActions = pilotBadge != nil || showAgBadge || showGmBadge || selectedTab == .proxy
 
         return HStack(alignment: .center, spacing: 10) {
             headerIconButton(
@@ -504,7 +527,7 @@ struct MainWindowView: View {
                 }
             }
 
-            if let agBadge, selectedTab != .proxy || appModel.selectedTarget == .antigravity {
+            if let agBadge, showAgBadge {
                 headerUpdateButton(
                     id: "ag-update",
                     text: agBadge.text,
@@ -519,6 +542,26 @@ struct MainWindowView: View {
                     AntigravityUpdatePopoverView(
                         appModel: appModel,
                         antigravityUpdateStore: antigravityUpdateStore,
+                        onHideToMenuBar: onHideToMenuBar
+                    )
+                }
+            }
+
+            if let gmBadge, showGmBadge {
+                headerUpdateButton(
+                    id: "gemini-update",
+                    text: gmBadge.text,
+                    symbol: gmBadge.symbol,
+                    color: gmBadge.color,
+                    isOpen: showGeminiUpdatePopover,
+                    help: gmBadge.help
+                ) {
+                    showGeminiUpdatePopover.toggle()
+                }
+                .popover(isPresented: $showGeminiUpdatePopover, arrowEdge: .bottom) {
+                    AntigravityUpdatePopoverView(
+                        appModel: appModel,
+                        antigravityUpdateStore: geminiUpdateStore,
                         onHideToMenuBar: onHideToMenuBar
                     )
                 }
@@ -659,6 +702,68 @@ struct MainWindowView: View {
                     zhHant: "Antigravity \(manifest.version) 需要手動安裝，點擊查看",
                     en: "Antigravity \(manifest.version) requires manual install — click to view",
                     ru: "Для Antigravity \(manifest.version) нужна ручная установка",
+                    lang
+                )
+            )
+        case .idle, .checking, .upToDate, .failed:
+            return nil
+        }
+    }
+
+    private var geminiUpdateHeaderBadge: (text: String, symbol: String, color: Color, help: String)? {
+        switch geminiUpdateStore.state {
+        case .available(let installed, let manifest, _, _):
+            guard manifest.version != appModel.config.skippedGeminiVersion else { return nil }
+            return (
+                "Gemini \(manifest.shortBadgeVersion)",
+                "arrow.down.circle.fill",
+                .indigo,
+                L10n.t(
+                    zhHans: "发现 Gemini 新版 \(installed) → \(manifest.version)，点击查看或更新",
+                    zhHant: "發現 Gemini 新版 \(installed) → \(manifest.version)，點擊查看或更新",
+                    en: "Gemini \(installed) → \(manifest.version) available — click to update",
+                    ru: "Доступен Gemini \(installed) → \(manifest.version) — нажмите для обновления",
+                    lang
+                )
+            )
+        case .downloading(let manifest, let downloaded, let total, _):
+            let pctSuffix = total > 0 ? " \(Int((min(max(Double(downloaded) / Double(total), 0), 1) * 100).rounded()))%" : "…"
+            return (
+                "Gemini \(manifest.shortBadgeVersion)\(pctSuffix)",
+                "arrow.down.circle.fill",
+                .indigo,
+                L10n.t(
+                    zhHans: "正在下载 Gemini \(manifest.version)，点击查看进度",
+                    zhHant: "正在下載 Gemini \(manifest.version)，點擊查看進度",
+                    en: "Downloading Gemini \(manifest.version) — click for progress",
+                    ru: "Загрузка Gemini \(manifest.version) — нажмите для прогресса",
+                    lang
+                )
+            )
+        case .verifying(let manifest, _),
+             .replacingAndRebuilding(let manifest, _):
+            return (
+                "Gemini \(manifest.shortBadgeVersion)…",
+                "arrow.triangle.2.circlepath",
+                .indigo,
+                L10n.t(
+                    zhHans: "正在更新 Gemini \(manifest.version)，点击查看进度",
+                    zhHant: "正在更新 Gemini \(manifest.version)，點擊查看進度",
+                    en: "Updating Gemini \(manifest.version) — click for progress",
+                    ru: "Обновление Gemini \(manifest.version) — открыть прогресс",
+                    lang
+                )
+            )
+        case .readyForManualInstall(let manifest, _, _):
+            return (
+                "Gemini \(manifest.shortBadgeVersion)",
+                "exclamationmark.circle.fill",
+                .orange,
+                L10n.t(
+                    zhHans: "Gemini \(manifest.version) 需要手动安装，点击查看",
+                    zhHant: "Gemini \(manifest.version) 需要手動安裝，點擊查看",
+                    en: "Gemini \(manifest.version) requires manual install — click to view",
+                    ru: "Для Gemini \(manifest.version) нужна ручная установка",
                     lang
                 )
             )

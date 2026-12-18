@@ -29,6 +29,7 @@ struct AntigravityProxyApp: App {
                 monitorStore: appDelegate.monitorStore,
                 updateStore: appDelegate.updateStore,
                 antigravityUpdateStore: appDelegate.antigravityUpdateStore,
+                geminiUpdateStore: appDelegate.geminiUpdateStore,
                 onHideToMenuBar: {
                     appDelegate.hideMainWindowToMenuBar()
                 }
@@ -46,7 +47,8 @@ final class BuilderAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegat
     let appModel = AppModel()
     let monitorStore = MonitorStore()
     let updateStore = UpdateStore()
-    let antigravityUpdateStore = AntigravityUpdateStore()
+    let antigravityUpdateStore = AntigravityUpdateStore(target: .antigravity)
+    let geminiUpdateStore = AntigravityUpdateStore(target: .gemini)
     let powerAssertionService = PowerAssertionService()
     private let notificationService = SystemNotificationService.shared
     private var statusBarController: StatusBarController?
@@ -77,8 +79,18 @@ final class BuilderAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegat
                 self?.updateStore.requestOpenUpdatePopover()
             },
             onOpenProxyTab: { [weak self] in
-                self?.showMainWindow()
-                self?.antigravityUpdateStore.requestOpenUpdatePopover()
+                guard let self else { return }
+                self.appModel.requestOpenTab(.proxy)
+                self.appModel.selectTarget(.antigravity)
+                self.showMainWindow()
+                self.antigravityUpdateStore.requestOpenUpdatePopover()
+            },
+            onOpenGeminiUpdate: { [weak self] in
+                guard let self else { return }
+                self.appModel.requestOpenTab(.proxy)
+                self.appModel.selectTarget(.gemini)
+                self.showMainWindow()
+                self.geminiUpdateStore.requestOpenUpdatePopover()
             },
             onWillFocusAntigravity: { [weak self] in
                 guard let self else { return }
@@ -195,10 +207,22 @@ final class BuilderAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegat
                 lang: self.appModel.config.appLanguage
             )
         }
+        geminiUpdateStore.onUpdateAvailable = { [weak self] installedVersion, manifest in
+            guard let self else { return }
+            self.notificationService.postGeminiUpdateAvailable(
+                installedVersion: installedVersion,
+                newVersion: manifest.version,
+                skippedVersion: self.appModel.config.skippedGeminiVersion,
+                lang: self.appModel.config.appLanguage
+            )
+        }
         updateStore.startAutoCheckSchedule { [weak self] in
             self?.appModel.config ?? .defaultConfig
         }
         antigravityUpdateStore.startAutoCheckSchedule { [weak self] in
+            self?.appModel.config ?? .defaultConfig
+        }
+        geminiUpdateStore.startAutoCheckSchedule { [weak self] in
             self?.appModel.config ?? .defaultConfig
         }
         let initialConfig = appModel.config
@@ -218,6 +242,7 @@ final class BuilderAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegat
             monitorStore: monitorStore,
             updateStore: updateStore,
             antigravityUpdateStore: antigravityUpdateStore,
+            geminiUpdateStore: geminiUpdateStore,
             powerAssertionService: powerAssertionService,
             onOpenMainWindow: { [weak self] in self?.showMainWindow() },
             onOpenUpdatePopover: { [weak self] in
@@ -299,6 +324,7 @@ final class BuilderAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegat
         let cfg = appModel.config
         updateStore.checkIfDue(config: cfg, forceRetryIfFailed: forceRetryIfFailed)
         antigravityUpdateStore.checkIfDue(config: cfg, forceRetryIfFailed: forceRetryIfFailed)
+        geminiUpdateStore.checkIfDue(config: cfg, forceRetryIfFailed: forceRetryIfFailed)
     }
 
     private func handleHookEvents() {
@@ -600,6 +626,7 @@ final class StatusBarController: NSObject, NSPopoverDelegate, NSMenuDelegate {
         monitorStore: MonitorStore,
         updateStore: UpdateStore,
         antigravityUpdateStore: AntigravityUpdateStore,
+        geminiUpdateStore: AntigravityUpdateStore,
         powerAssertionService: PowerAssertionService,
         onOpenMainWindow: @escaping () -> Void,
         onOpenUpdatePopover: @escaping () -> Void,
@@ -622,6 +649,7 @@ final class StatusBarController: NSObject, NSPopoverDelegate, NSMenuDelegate {
                 monitorStore: monitorStore,
                 updateStore: updateStore,
                 antigravityUpdateStore: antigravityUpdateStore,
+                geminiUpdateStore: geminiUpdateStore,
                 powerAssertionService: powerAssertionService,
                 onOpenMainWindow: onOpenMainWindow,
                 onOpenUpdatePopover: onOpenUpdatePopover,
@@ -4436,7 +4464,287 @@ enum SmokeTestRunner {
             check(false, "RuntimeBuilder.removeRuntimeCopy smoke test threw: \(error.localizedDescription)")
         }
 
+        // Smoke test: 4-segment AppVersion parsing & comparison for Gemini versions
+        do {
+            let vOld = AppVersion("1.156.8.1774")
+            let vNew = AppVersion("1.159.4.1815")
+            let vSame = AppVersion("1.156.8.1774")
+            let v3 = AppVersion("2.41.3")
+            let vTooLong = AppVersion("1.2.3.4.5")
+            check(
+                vOld != nil
+                    && vNew != nil
+                    && vSame != nil
+                    && v3 != nil
+                    && vTooLong == nil
+                    && vOld! < vNew!
+                    && vOld! == vSame!
+                    && vOld!.rawNormalized == "1.156.8.1774"
+                    && v3!.rawNormalized == "2.41.3",
+                "AppVersion supports 4-segment Gemini versions while preserving 3-segment normalization"
+            )
+        }
+
+        // Smoke test: ProxyConfig skippedGeminiVersion backward compatibility
+        do {
+            var cfg = ProxyConfig.defaultConfig
+            cfg.setSkippedVersion("1.159.4.1815", for: .gemini)
+            let encoded = try JSONEncoder().encode(cfg)
+            let decoded = try JSONDecoder().decode(ProxyConfig.self, from: encoded)
+            check(
+                decoded.skippedGeminiVersion == "1.159.4.1815"
+                    && decoded.skippedVersion(for: .gemini) == "1.159.4.1815"
+                    && decoded.skippedVersion(for: .antigravity) == nil,
+                "ProxyConfig persists skippedGeminiVersion independently of skippedAntigravityVersion"
+            )
+        } catch {
+            check(false, "ProxyConfig skippedGeminiVersion test threw: \(error.localizedDescription)")
+        }
+
+        // Smoke test: Gemini Omaha v3.1 response parsing, mirror prioritization, noupdate & cohort persistence
+        do {
+            let validSHA = String(repeating: "a", count: 64)
+            let omahaJSON = """
+            )]}'
+            {
+              "response": {
+                "server": "prod",
+                "protocol": "3.1",
+                "app": [
+                  {
+                    "appid": "com.google.geminimacos",
+                    "status": "ok",
+                    "cohort": "1:3j3x/4129:",
+                    "cohortname": "Rollout - Prod",
+                    "updatecheck": {
+                      "status": "ok",
+                      "urls": {
+                        "url": [
+                          { "codebase": "http://edgedl.me.gvt1.com/edgedl/release2/gemini/test_1.159.4.1815/" },
+                          { "codebase": "https://edgedl.me.gvt1.com/edgedl/release2/gemini/test_1.159.4.1815/" },
+                          { "codebase": "https://dl.google.com/release2/gemini/test_1.159.4.1815/" }
+                        ]
+                      },
+                      "manifest": {
+                        "version": "1.159.4.1815",
+                        "packages": {
+                          "package": [
+                            {
+                              "name": "Gemini-1.159.4.1815.dmg",
+                              "size": 232638866,
+                              "hash_sha256": "\(validSHA)",
+                              "required": true
+                            }
+                          ]
+                        }
+                      }
+                    }
+                  }
+                ]
+              }
+            }
+            """
+            let parsed = try GeminiUpdateService.parseOmahaV3Response(
+                Data(omahaJSON.utf8),
+                installedVersion: "1.156.8.1774"
+            )
+            var okAvailable = false
+            if case .updateAvailable(let manifest) = parsed.result {
+                okAvailable = manifest.target == .gemini
+                    && manifest.version == "1.159.4.1815"
+                    && manifest.shortBadgeVersion == "1.159.4"
+                    && manifest.fileName == "Gemini-1.159.4.1815.dmg"
+                    && manifest.checksumKind == .sha256Hex
+                    && manifest.packageKind == .dmg
+                    && manifest.downloadURLs.count == 2
+                    && manifest.downloadURLs[0] == "https://dl.google.com/release2/gemini/test_1.159.4.1815/Gemini-1.159.4.1815.dmg"
+                    && manifest.downloadURLs[1] == "https://edgedl.me.gvt1.com/edgedl/release2/gemini/test_1.159.4.1815/Gemini-1.159.4.1815.dmg"
+                    && parsed.updatedCohort.cohort == "1:3j3x/4129:"
+                    && parsed.updatedCohort.cohortName == "Rollout - Prod"
+            }
+
+            let parsedUpToDateByVersion = try GeminiUpdateService.parseOmahaV3Response(
+                Data(omahaJSON.utf8),
+                installedVersion: "1.159.4.1815"
+            )
+            var okSameVersion = false
+            if case .upToDate(let rv) = parsedUpToDateByVersion.result {
+                okSameVersion = (rv == "1.159.4.1815")
+            }
+
+            let noUpdateJSON = """
+            )]}'
+            {"response":{"protocol":"3.1","app":[{"appid":"com.google.geminimacos","status":"ok","cohort":"1:3j3x:4129@0.3","updatecheck":{"status":"noupdate"}}]}}
+            """
+            let parsedNoUpdate = try GeminiUpdateService.parseOmahaV3Response(
+                Data(noUpdateJSON.utf8),
+                installedVersion: "1.156.8.1774"
+            )
+            var okNoUpdate = false
+            if case .upToDate(let rv) = parsedNoUpdate.result {
+                okNoUpdate = (rv == "1.156.8.1774" && parsedNoUpdate.updatedCohort.cohort == "1:3j3x:4129@0.3")
+            }
+
+            let badSHAJSON = omahaJSON.replacingOccurrences(of: validSHA, with: "not-a-valid-sha256")
+            var badSHARejected = false
+            do {
+                _ = try GeminiUpdateService.parseOmahaV3Response(
+                    Data(badSHAJSON.utf8),
+                    installedVersion: "1.156.8.1774"
+                )
+            } catch {
+                badSHARejected = true
+            }
+
+            let suiteName = "pilot.smoke.gemini-omaha-\(UUID().uuidString)"
+            let testDefaults = UserDefaults(suiteName: suiteName)!
+            defer { testDefaults.removePersistentDomain(forName: suiteName) }
+            GeminiUpdateService.savePersistedCohort(parsed.updatedCohort, forChannel: "m1-prod", defaults: testDefaults)
+            let loadedCohort = GeminiUpdateService.loadPersistedCohort(forChannel: "m1-prod", defaults: testDefaults)
+            let otherChannelCohort = GeminiUpdateService.loadPersistedCohort(forChannel: "dev", defaults: testDefaults)
+            let reqBody = try GeminiUpdateService.buildOmahaV3RequestBody(
+                installedVersion: "1.156.8.1774",
+                channelID: "m1-prod",
+                cohortState: loadedCohort,
+                osVersion: "15.0.0",
+                arch: "arm64"
+            )
+            let reqText = String(data: reqBody, encoding: .utf8) ?? ""
+
+            check(
+                okAvailable
+                    && okSameVersion
+                    && okNoUpdate
+                    && badSHARejected
+                    && loadedCohort == parsed.updatedCohort
+                    && otherChannelCohort.isEmpty
+                    && (reqText.contains("\"cohort\":\"1:3j3x\\/4129:\"") || reqText.contains("\"cohort\":\"1:3j3x/4129:\"")),
+                "GeminiUpdateService parses Omaha v3.1, filters HTTP mirrors, validates SHA-256, and persists channel-scoped cohort state"
+            )
+        } catch {
+            check(false, "GeminiUpdateService Omaha parse smoke test threw: \(error.localizedDescription)")
+        }
+
+        // Smoke test: GeminiUpdateService end-to-end loopback fetchManifest + downloadAndVerifyDMG
+        do {
+            let fakeDMG = Data("mock-gemini-dmg-payload-\(UUID().uuidString)".utf8)
+            let sha256Hex = SHA256.hash(data: fakeDMG).map { String(format: "%02x", $0) }.joined()
+            if let port = spawnMockGeminiOmahaServer(payload: fakeDMG, sha256Hex: sha256Hex) {
+                let suiteName = "pilot.smoke.gemini-e2e-\(UUID().uuidString)"
+                let testDefaults = UserDefaults(suiteName: suiteName)!
+                defer { testDefaults.removePersistentDomain(forName: suiteName) }
+                let tmpUpdatesDir = FileManager.default.temporaryDirectory
+                    .appendingPathComponent("pilot-gemini-update-\(UUID().uuidString)", isDirectory: true)
+                defer { try? FileManager.default.removeItem(at: tmpUpdatesDir) }
+
+                let endpointURL = URL(string: "http://127.0.0.1:\(port)/service/update2/json")!
+                let sema = DispatchSemaphore(value: 0)
+                var e2eOK = false
+                Task {
+                    defer { sema.signal() }
+                    do {
+                        var cfg = ProxyConfig.defaultConfig
+                        cfg.proxyMode = .manual
+                        cfg.host = "127.0.0.1"
+                        cfg.hookPort = 1
+                        let (res, _) = try await GeminiUpdateService.fetchManifest(
+                            sourceApp: URL(fileURLWithPath: "/Applications/Gemini.app"),
+                            installedVersion: "1.156.8.1774",
+                            config: cfg,
+                            endpointOverride: endpointURL,
+                            allowInsecureHTTPOverride: true,
+                            defaultsSuiteName: suiteName
+                        )
+                        if case .updateAvailable(let manifest) = res {
+                            let (downloadedURL, _) = try await GeminiUpdateService.downloadAndVerifyDMG(
+                                manifest: manifest,
+                                config: cfg,
+                                updatesDir: tmpUpdatesDir,
+                                allowInsecureHTTP: true
+                            ) { _, _, _ in }
+                            let savedCohort = GeminiUpdateService.loadPersistedCohort(defaults: testDefaults)
+                            e2eOK = FileManager.default.fileExists(atPath: downloadedURL.path)
+                                && savedCohort.cohort == "1:3j3x/4129:"
+                        }
+                    } catch {
+                        e2eOK = false
+                    }
+                }
+                _ = sema.wait(timeout: .now() + 10)
+                check(e2eOK, "GeminiUpdateService fetches Omaha manifest, persists cohort, and downloads+verifies SHA-256 DMG")
+            } else {
+                check(false, "Failed to spawn mock Gemini Omaha server")
+            }
+        }
+
         exit(tracker.hasFailed ? 1 : 0)
+    }
+
+    private static func spawnMockGeminiOmahaServer(payload: Data, sha256Hex: String) -> UInt16? {
+        let listenFd = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP)
+        guard listenFd >= 0 else { return nil }
+        var yes: Int32 = 1
+        setsockopt(listenFd, SOL_SOCKET, SO_REUSEADDR, &yes, socklen_t(MemoryLayout<Int32>.size))
+
+        var addr = sockaddr_in()
+        addr.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+        addr.sin_family = sa_family_t(AF_INET)
+        addr.sin_port = 0
+        addr.sin_addr.s_addr = inet_addr("127.0.0.1")
+
+        let bindOk = withUnsafePointer(to: &addr) { ptr -> Int32 in
+            ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) { sa in
+                Darwin.bind(listenFd, sa, socklen_t(MemoryLayout<sockaddr_in>.size))
+            }
+        }
+        guard bindOk == 0, Darwin.listen(listenFd, 8) == 0 else {
+            close(listenFd)
+            return nil
+        }
+
+        var boundAddr = sockaddr_in()
+        var len = socklen_t(MemoryLayout<sockaddr_in>.size)
+        _ = withUnsafeMutablePointer(to: &boundAddr) { ptr in
+            ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) { sa in
+                getsockname(listenFd, sa, &len)
+            }
+        }
+        let port = UInt16(bigEndian: boundAddr.sin_port)
+
+        let omahaText = """
+        )]}'
+        {"response":{"protocol":"3.1","app":[{"appid":"com.google.geminimacos","status":"ok","cohort":"1:3j3x/4129:","cohortname":"Rollout - Prod","updatecheck":{"status":"ok","urls":{"url":[{"codebase":"http://127.0.0.1:\(port)/dl/"}]},"manifest":{"version":"1.159.4.1815","packages":{"package":[{"name":"Gemini-1.159.4.1815.dmg","size":\(payload.count),"hash_sha256":"\(sha256Hex)","required":true}]}}}}]}}
+        """
+        let omahaData = Data(omahaText.utf8)
+
+        DispatchQueue.global(qos: .userInitiated).async {
+            for _ in 0..<2 {
+                let clientFd = Darwin.accept(listenFd, nil, nil)
+                guard clientFd >= 0 else { break }
+                var buf = [UInt8](repeating: 0, count: 4096)
+                let n = Darwin.recv(clientFd, &buf, buf.count, 0)
+                let reqText = n > 0 ? (String(bytes: buf[0..<n], encoding: .utf8) ?? "") : ""
+                let body: Data
+                let contentType: String
+                if reqText.contains("/service/update2/json") {
+                    body = omahaData
+                    contentType = "application/json"
+                } else {
+                    body = payload
+                    contentType = "application/octet-stream"
+                }
+                let header = "HTTP/1.1 200 OK\r\nContent-Type: \(contentType)\r\nContent-Length: \(body.count)\r\nConnection: close\r\n\r\n"
+                _ = Data(header.utf8).withUnsafeBytes { raw in
+                    Darwin.send(clientFd, raw.baseAddress, header.utf8.count, 0)
+                }
+                _ = body.withUnsafeBytes { raw in
+                    Darwin.send(clientFd, raw.baseAddress, body.count, 0)
+                }
+                close(clientFd)
+            }
+            close(listenFd)
+        }
+        return port
     }
 
     private static func spawnMockListener(response: [UInt8]) -> UInt16? {
