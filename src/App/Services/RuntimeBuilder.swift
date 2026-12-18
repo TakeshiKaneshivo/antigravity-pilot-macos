@@ -1988,7 +1988,7 @@ final class AppModel: ObservableObject {
     }
 
     var appVersionText: String {
-        (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String) ?? "0.3.0"
+        (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String) ?? "0.4.0"
     }
 
     private func applyTargetSnapshot(_ snapshot: TargetRuntimeSnapshot, for target: ProxyTargetApp) {

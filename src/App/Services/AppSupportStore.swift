@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 
 struct AppSupport {
@@ -170,8 +171,92 @@ struct AppSupport {
         signingDirectory.appendingPathComponent("pilot-codesign.cer")
     }
 
+    var accountsDirectory: URL {
+        root.appendingPathComponent("Accounts", isDirectory: true)
+    }
+
+    var accountsIndexURL: URL {
+        accountsDirectory.appendingPathComponent("index.json")
+    }
+
+    var accountAutomationConfigURL: URL {
+        accountsDirectory.appendingPathComponent("automation.json")
+    }
+
+    var accountBackupsDirectory: URL {
+        root.appendingPathComponent("AccountBackups", isDirectory: true)
+    }
+
     func ensureRoot() throws {
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    }
+
+    static func ensurePrivateDirectory(_ dir: URL) throws {
+        let fm = FileManager.default
+        if !fm.fileExists(atPath: dir.path) {
+            try fm.createDirectory(at: dir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        }
+        try? fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: dir.path)
+    }
+
+    /// Atomically writes sensitive file content with 0600 permissions from creation (eliminating TOCTOU window).
+    /// Pass `restrictParentDirectory: false` when exporting to user-selected external folders (e.g. Desktop/Downloads).
+    static func atomicWriteSecure(_ data: Data, to url: URL, restrictParentDirectory: Bool = true) throws {
+        let parent = url.deletingLastPathComponent()
+        if restrictParentDirectory {
+            try ensurePrivateDirectory(parent)
+        } else {
+            try FileManager.default.createDirectory(at: parent, withIntermediateDirectories: true)
+        }
+
+        let tmpURL = parent.appendingPathComponent(".\(url.lastPathComponent).\(UUID().uuidString).tmp")
+        let fd = open(tmpURL.path, O_WRONLY | O_CREAT | O_EXCL, S_IRUSR | S_IWUSR)
+        guard fd >= 0 else {
+            throw NSError(
+                domain: NSPOSIXErrorDomain,
+                code: Int(errno),
+                userInfo: [NSLocalizedDescriptionKey: "Failed to create secure temp file: \(tmpURL.path)"]
+            )
+        }
+
+        var writeError: Error?
+        data.withUnsafeBytes { rawBuf in
+            guard let base = rawBuf.baseAddress else { return }
+            var remaining = rawBuf.count
+            var offset = 0
+            while remaining > 0 {
+                let written = Darwin.write(fd, base.advanced(by: offset), remaining)
+                if written < 0 {
+                    if errno == EINTR { continue }
+                    writeError = NSError(
+                        domain: NSPOSIXErrorDomain,
+                        code: Int(errno),
+                        userInfo: [NSLocalizedDescriptionKey: "Failed to write secure file: \(url.lastPathComponent)"]
+                    )
+                    break
+                }
+                offset += written
+                remaining -= written
+            }
+        }
+        _ = Darwin.fsync(fd)
+        _ = Darwin.close(fd)
+
+        if let writeError {
+            try? FileManager.default.removeItem(at: tmpURL)
+            throw writeError
+        }
+
+        if Darwin.rename(tmpURL.path, url.path) != 0 {
+            let errCode = Int(errno)
+            try? FileManager.default.removeItem(at: tmpURL)
+            throw NSError(
+                domain: NSPOSIXErrorDomain,
+                code: errCode,
+                userInfo: [NSLocalizedDescriptionKey: "Failed to atomically move file to \(url.path)"]
+            )
+        }
+        _ = Darwin.chmod(url.path, S_IRUSR | S_IWUSR)
     }
 
     func loadConfig() throws -> ProxyConfig {

@@ -497,6 +497,32 @@ final class SystemNotificationService: NSObject, UNUserNotificationCenterDelegat
         )
     }
 
+    func postAccountAutoRotated(
+        hostLabel: String,
+        fromEmail: String?,
+        toEmail: String,
+        reason: String,
+        lang: AppLanguage
+    ) {
+        guard shouldDeliver(dedupKey: "account-rotate|\(hostLabel)|\(toEmail.lowercased())", cooldownSec: 30.0) else { return }
+        let title = L10n.t(
+            zhHans: "账号已自动轮换 (\(hostLabel))",
+            zhHant: "帳號已自動輪換 (\(hostLabel))",
+            en: "Account Auto-Rotated (\(hostLabel))",
+            ru: "Автопереключение аккаунта (\(hostLabel))",
+            lang
+        )
+        let fromText = fromEmail.map { "\($0) -> " } ?? ""
+        let body = "\(fromText)\(toEmail) (\(reason))"
+        postGenericNotification(
+            identifier: "pilot.account.rotate.\(hostLabel).\(Int(Date().timeIntervalSince1970))",
+            title: title,
+            subtitle: nil,
+            body: body,
+            action: "openMain"
+        )
+    }
+
     func postLowQuotaAlert(
         poolTitle: String,
         windowKind: QuotaWindowKind,

@@ -27,6 +27,7 @@ struct AntigravityProxyApp: App {
             MainWindowView(
                 appModel: appDelegate.appModel,
                 monitorStore: appDelegate.monitorStore,
+                accountStore: appDelegate.accountStore,
                 updateStore: appDelegate.updateStore,
                 antigravityUpdateStore: appDelegate.antigravityUpdateStore,
                 geminiUpdateStore: appDelegate.geminiUpdateStore,
@@ -46,6 +47,7 @@ struct AntigravityProxyApp: App {
 final class BuilderAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     let appModel = AppModel()
     let monitorStore = MonitorStore()
+    lazy var accountStore = AccountStore(appModel: appModel, monitorStore: monitorStore)
     let updateStore = UpdateStore()
     let antigravityUpdateStore = AntigravityUpdateStore(target: .antigravity)
     let geminiUpdateStore = AntigravityUpdateStore(target: .gemini)
@@ -65,6 +67,8 @@ final class BuilderAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegat
     func applicationDidFinishLaunching(_ notification: Notification) {
         appModel.load()
         monitorStore.start()
+        accountStore.load()
+        accountStore.startAutoRotateDaemon()
         let appSupport = appModel.support
         notificationService.configure(
             onOpenMainWindow: { [weak self] in
@@ -404,6 +408,7 @@ final class BuilderAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegat
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        accountStore.stopAutoRotateDaemon()
         wakeCheckTask?.cancel()
         wakeCheckTask = nil
         if let wakeObserver {
@@ -3452,14 +3457,14 @@ enum SmokeTestRunner {
         try? Data("<html></html>".utf8).write(to: fakeBundleRes.appendingPathComponent("pilot-mcp-dashboard.html"))
         let testSupport = AppSupport(rootOverride: pluginTmpDir.appendingPathComponent("support"), pluginsRoot: fakePluginsRoot)
         let hookPluginInstaller = McpPluginInstaller(support: testSupport, resourceBaseURL: fakeBundleRes)
-        try? hookPluginInstaller.installOrUpdate(appVersion: "0.3.0", language: .en)
+        try? hookPluginInstaller.installOrUpdate(appVersion: "0.4.0", language: .en)
         let installedHooksURL = testSupport.mcpPluginDirectory.appendingPathComponent("hooks.json")
         let installedHooksText = (try? String(contentsOf: installedHooksURL, encoding: .utf8)) ?? ""
         check(
             FileManager.default.fileExists(atPath: installedHooksURL.path)
                 && installedHooksText.contains("DYLD_INSERT_LIBRARIES=")
                 && installedHooksText.contains("ask_question")
-                && hookPluginInstaller.status(bundledVersion: "0.3.0") == .installedCurrent(version: "0.3.0"),
+                && hookPluginInstaller.status(bundledVersion: "0.4.0") == .installedCurrent(version: "0.4.0"),
             "McpPluginInstaller writes valid hooks.json and verifies status"
         )
 
@@ -4675,6 +4680,539 @@ enum SmokeTestRunner {
             } else {
                 check(false, "Failed to spawn mock Gemini Omaha server")
             }
+        }
+
+        // Multi-account offline smoke tests (Protobuf, state.vscdb, isolated Keychain, permissions, backup & quota parser)
+        do {
+            // 1. Version & hot-switch policy
+            check(AntigravityCredentialStore.supportsClassicAppHotSwitch(version: "2.37.0"), "Antigravity 2.37.0 supports hot switch")
+            check(!AntigravityCredentialStore.supportsClassicAppHotSwitch(version: "2.40.0"), "Antigravity 2.40.0 disables hot switch")
+            check(!AntigravityCredentialStore.supportsClassicAppHotSwitch(version: "2.41.1"), "Antigravity 2.41.1 disables hot switch")
+            check(!AntigravityCredentialStore.supportsClassicAppHotSwitch(version: nil), "Unknown Antigravity version disables hot switch")
+            check(!AntigravityCredentialStore.requiresUnifiedAppKeychain(version: "2.37.0", markerExists: true), "2.37.0 does not require unified Keychain")
+            check(AntigravityCredentialStore.requiresUnifiedAppKeychain(version: "2.40.0", markerExists: true), "2.40.0 with marker requires unified Keychain")
+            check(!AntigravityCredentialStore.requiresUnifiedAppKeychain(version: "2.40.0", markerExists: false), "2.40.0 without marker does not require unified Keychain")
+
+            // 2. Manual OAuth input parser
+            let parsedURL = try? GoogleOAuthService.parseManualOAuthInput("http://127.0.0.1:54321/oauth-callback?state=st-42&code=4%2F0A_test_code&scope=email")
+            check(parsedURL?.code == "4/0A_test_code" && parsedURL?.state == "st-42", "parseManualOAuthInput decodes full callback URL")
+            let parsedRaw = try? GoogleOAuthService.parseManualOAuthInput("4%2F0A_raw_code")
+            check(parsedRaw?.code == "4/0A_raw_code" && parsedRaw?.state == nil, "parseManualOAuthInput decodes raw code")
+
+            // 3. Antigravity-Manager backup JSON compatibility
+            let backupRaw = #"{"accounts":[{"email":" A@Example.test ","refresh_token":"1//rt-a"},{"email":"b@example.test","refresh_token":"1//rt-b"}]}"#
+            let backupRecords = (try? AccountBackupParser.parse(data: Data(backupRaw.utf8))) ?? []
+            check(backupRecords.count == 2 && backupRecords[0].refreshToken == "1//rt-a" && backupRecords[0].email == "A@Example.test", "AccountBackupParser parses Antigravity-Manager envelope format")
+
+            // 4. Dual-window (5h & 7d) v1internal quota merge & 5h resetTime backfill
+            let future5h = AntigravityCredentialStore.formatRFC3339UTC(epochSeconds: Int64(Date().timeIntervalSince1970) + 14_400)
+            let summaryDict: [String: Any] = [
+                "groups": [
+                    [
+                        "displayName": "Gemini Models",
+                        "buckets": [
+                            ["bucketId": "gemini-weekly", "window": "weekly", "resetTime": "2026-12-25T00:00:00Z", "remainingFraction": 0.875],
+                            ["bucketId": "gemini-5h", "window": "5h", "resetTime": future5h, "remainingFraction": 0.936],
+                        ]
+                    ],
+                    [
+                        "displayName": "Claude and GPT models",
+                        "buckets": [
+                            ["bucketId": "3p-weekly", "window": "weekly", "remainingFraction": 0.72],
+                            ["bucketId": "3p-5h", "window": "5h", "remainingFraction": 1.0],
+                        ]
+                    ]
+                ]
+            ]
+            let modelsDict: [String: Any] = [
+                "models": [
+                    "claude-sonnet-5-5-high": [
+                        "displayName": "Claude Sonnet 5.5",
+                        "quotaInfo": ["remainingFraction": 1.0, "resetTime": future5h]
+                    ]
+                ]
+            ]
+            let mergedQuota = GoogleOAuthService.mergeQuotaResponses(
+                summaryJSON: summaryDict,
+                modelsJSON: modelsDict,
+                tierKind: .ultra,
+                rawTier: "g1-ultra-tier"
+            )
+            check(mergedQuota.gemini.window5h?.percentage == 94 && mergedQuota.gemini.window7d?.percentage == 88, "mergeQuotaResponses parses Gemini 5h and 7d buckets")
+            check(mergedQuota.gemini.effectivePercentage == 88, "mergeQuotaResponses picks bottleneck min(5h, 7d)")
+            check(mergedQuota.claude.window5h?.percentage == 100 && mergedQuota.claude.window5h?.resetTimeEpoch != nil, "mergeQuotaResponses backfills missing Claude 5h resetTime from models")
+            check(mergedQuota.claude.window7d?.percentage == 72, "mergeQuotaResponses parses Claude 7d bucket")
+
+            // 5. Protobuf + SQLite state.vscdb injection & readback
+            let acctTmpDir = FileManager.default.temporaryDirectory.appendingPathComponent("pilot-accounts-smoke-\(UUID().uuidString)", isDirectory: true)
+            try? FileManager.default.createDirectory(at: acctTmpDir, withIntermediateDirectories: true)
+            defer { try? FileManager.default.removeItem(at: acctTmpDir) }
+
+            let tempDB = acctTmpDir.appendingPathComponent("state.vscdb")
+            var dbPtr: OpaquePointer?
+            if sqlite3_open(tempDB.path, &dbPtr) == SQLITE_OK, let dbPtr {
+                sqlite3_exec(dbPtr, "CREATE TABLE ItemTable (key TEXT PRIMARY KEY, value TEXT);", nil, nil, nil)
+                sqlite3_exec(dbPtr, "INSERT INTO ItemTable (key, value) VALUES ('jetskiStateSync.agentManagerInitState', 'stale-user');", nil, nil, nil)
+                sqlite3_close(dbPtr)
+            }
+
+            let corpAccount = ManagedAccount(
+                id: "acc-corp-test",
+                email: "corp@company.com",
+                name: "Corp User",
+                disabled: false,
+                disabledReason: nil,
+                token: AccountTokenInfo(
+                    accessToken: "ya29.corp-access",
+                    refreshToken: "1//corp-refresh",
+                    expiresIn: 3600,
+                    tokenType: "Bearer",
+                    expiryTimestamp: 1_900_000_000,
+                    projectId: "corp-proj-123",
+                    idToken: "eyJ.corp.id",
+                    oauthClientKey: "antigravity_gcp",
+                    isGcpTos: true
+                ),
+                deviceProfile: AccountDeviceProfile.generate(),
+                quota: nil,
+                createdAtEpoch: 1_700_000_000,
+                lastUsedEpoch: nil
+            )
+            var injectCorpOK = false
+            do {
+                try AntigravityCredentialStore.injectSQLiteState(dbURL: tempDB, account: corpAccount)
+                injectCorpOK = true
+            } catch {
+                injectCorpOK = false
+            }
+            check(injectCorpOK, "injectSQLiteState writes enterprise account cleanly")
+            check(AntigravityCredentialStore.extractRefreshTokenFromSQLite(dbURL: tempDB) == "1//corp-refresh", "extractRefreshTokenFromSQLite reads back enterprise refresh_token")
+            check(AntigravityCredentialStore.readEmailFromSQLite(dbURL: tempDB) == "corp@company.com", "readEmailFromSQLite reads back enterprise email")
+
+            let personalAccount = ManagedAccount(
+                id: "acc-personal-test",
+                email: "user@gmail.com",
+                name: "Personal User",
+                disabled: false,
+                disabledReason: nil,
+                token: AccountTokenInfo(
+                    accessToken: "ya29.personal-access",
+                    refreshToken: "1//personal-refresh",
+                    expiresIn: 3600,
+                    tokenType: "Bearer",
+                    expiryTimestamp: 1_900_000_000,
+                    projectId: nil,
+                    idToken: "eyJ.personal.id",
+                    oauthClientKey: "antigravity",
+                    isGcpTos: true
+                ),
+                deviceProfile: AccountDeviceProfile.generate(),
+                quota: nil,
+                createdAtEpoch: 1_700_000_000,
+                lastUsedEpoch: nil
+            )
+            try? AntigravityCredentialStore.injectSQLiteState(dbURL: tempDB, account: personalAccount)
+            check(AntigravityCredentialStore.extractRefreshTokenFromSQLite(dbURL: tempDB) == "1//personal-refresh", "extractRefreshTokenFromSQLite updates to personal refresh_token")
+            check(AntigravityCredentialStore.readEmailFromSQLite(dbURL: tempDB) == "user@gmail.com", "readEmailFromSQLite updates to personal email")
+
+            var verifyDb: OpaquePointer?
+            if sqlite3_open_v2(tempDB.path, &verifyDb, SQLITE_OPEN_READONLY, nil) == SQLITE_OK, let verifyDb {
+                defer { sqlite3_close(verifyDb) }
+                func countKey(_ key: String) -> Int {
+                    var stmt: OpaquePointer?
+                    guard sqlite3_prepare_v2(verifyDb, "SELECT COUNT(*) FROM ItemTable WHERE key = ?1", -1, &stmt, nil) == SQLITE_OK, let stmt else { return -1 }
+                    defer { sqlite3_finalize(stmt) }
+                    sqlite3_bind_text(stmt, 1, key, -1, unsafeBitCast(-1, to: sqlite3_destructor_type.self))
+                    return sqlite3_step(stmt) == SQLITE_ROW ? Int(sqlite3_column_int64(stmt, 0)) : -1
+                }
+                check(countKey("jetskiStateSync.agentManagerInitState") == 0, "injectSQLiteState removes stale jetskiStateSync.agentManagerInitState")
+                check(countKey("antigravityUnifiedStateSync.enterprisePreferences") == 0, "injectSQLiteState clears enterprisePreferences for personal account")
+            }
+
+            // 6. Account vault 0700 / 0600 permissions & unsafe ID rejection
+            let vaultSupport = AppSupport(rootOverride: acctTmpDir.appendingPathComponent("PilotVault", isDirectory: true))
+            check(!ManagedAccount.isSafeAccountId("../escape") && !ManagedAccount.isSafeAccountId("a/b"), "isSafeAccountId blocks path traversal")
+            try? AccountStore.saveAccount(personalAccount, support: vaultSupport)
+            let savedEntityPath = vaultSupport.accountsDirectory.appendingPathComponent("\(personalAccount.id).json").path
+            let dirMode = (try? FileManager.default.attributesOfItem(atPath: vaultSupport.accountsDirectory.path)[.posixPermissions] as? NSNumber)?.intValue ?? 0
+            let fileMode = (try? FileManager.default.attributesOfItem(atPath: savedEntityPath)[.posixPermissions] as? NSNumber)?.intValue ?? 0
+            check((dirMode & 0o777) == 0o700, "Accounts directory has strict 0700 permissions")
+            check((fileMode & 0o777) == 0o600, "Account JSON file has strict 0600 permissions")
+            let reloadedAccounts = AccountStore.loadAllAccounts(support: vaultSupport)
+            check(reloadedAccounts.count == 1 && reloadedAccounts[0].email == "user@gmail.com", "AccountStore persists and reloads accounts accurately")
+
+            // 7. Unified Keychain in-place payload preservation + isolated temp macOS Keychain round-trip
+            let fixtureJSON = #"{"token":{"access_token":"old","refresh_token":"old","extra":"keep"},"id_token_email":"old@example.com","unified":true,"writer_id":"client"}"#
+            let fixtureRaw = "go-keyring-base64:" + Data(fixtureJSON.utf8).base64EncodedString()
+            if let mergedRaw = try? AntigravityCredentialStore.buildUnifiedAppPayload(existingRaw: fixtureRaw, account: personalAccount),
+               mergedRaw.hasPrefix("go-keyring-base64:"),
+               let decodedData = Data(base64Encoded: String(mergedRaw.dropFirst("go-keyring-base64:".count))),
+               let decodedObj = try? JSONSerialization.jsonObject(with: decodedData) as? [String: Any],
+               let tokObj = decodedObj["token"] as? [String: Any] {
+                check(decodedObj["writer_id"] as? String == "client", "Unified payload preserves writer_id metadata")
+                check(tokObj["extra"] as? String == "keep", "Unified payload preserves unknown token fields")
+                check(tokObj["refresh_token"] as? String == "1//personal-refresh", "Unified payload updates refresh_token")
+                check(decodedObj["id_token_email"] as? String == "user@gmail.com", "Unified payload updates id_token_email")
+            } else {
+                check(false, "Unified Keychain payload merge failed")
+            }
+
+            let tempKeychain = acctTmpDir.appendingPathComponent("pilot-test.keychain-db")
+            defer {
+                let delProc = Process()
+                delProc.executableURL = URL(fileURLWithPath: "/usr/bin/security")
+                delProc.arguments = ["delete-keychain", tempKeychain.path]
+                delProc.standardOutput = FileHandle.nullDevice
+                delProc.standardError = FileHandle.nullDevice
+                try? delProc.run()
+                delProc.waitUntilExit()
+            }
+            func runSec(_ args: [String]) -> Int32 {
+                let p = Process()
+                p.executableURL = URL(fileURLWithPath: "/usr/bin/security")
+                p.arguments = args
+                p.standardOutput = FileHandle.nullDevice
+                p.standardError = FileHandle.nullDevice
+                guard (try? p.run()) != nil else { return -1 }
+                p.waitUntilExit()
+                return p.terminationStatus
+            }
+            if runSec(["create-keychain", "-p", "pilot-smoke-pass", tempKeychain.path]) == 0
+                && runSec(["unlock-keychain", "-p", "pilot-smoke-pass", tempKeychain.path]) == 0 {
+                // Missing entry with unified marker must fail rather than fabricate
+                var rejectedMissing = false
+                do {
+                    try AntigravityCredentialStore.syncUnifiedAppKeychain(
+                        account: personalAccount,
+                        appVersion: "2.40.0",
+                        keychainURL: tempKeychain,
+                        markerExistsOverride: true
+                    )
+                } catch {
+                    rejectedMissing = error.localizedDescription.contains("antigravity-unified-session")
+                }
+                check(rejectedMissing, "syncUnifiedAppKeychain refuses to fabricate missing unified entry")
+
+                // Seed fixture and verify in-place update + readback
+                let addRc = runSec(["add-generic-password", "-s", "gemini", "-a", "antigravity-unified", "-w", fixtureRaw, "-A", tempKeychain.path])
+                check(addRc == 0, "Seeded isolated temp Keychain fixture")
+                var syncOK = false
+                do {
+                    try AntigravityCredentialStore.syncUnifiedAppKeychain(
+                        account: personalAccount,
+                        appVersion: "2.40.0",
+                        keychainURL: tempKeychain,
+                        markerExistsOverride: true
+                    )
+                    syncOK = true
+                } catch {
+                    syncOK = false
+                }
+                check(syncOK, "syncUnifiedAppKeychain updates and verifies isolated macOS Keychain")
+                let readBack = AntigravityCredentialStore.readSystemKeychainCredential(keychainURL: tempKeychain)
+                check(readBack?.refreshToken == "1//personal-refresh" && readBack?.email == "user@gmail.com", "readSystemKeychainCredential parses updated isolated Keychain")
+
+                // 8. Four-host isolation: CLI & ACP credential writes (including isolated ACP Keychain)
+                let isolatedHome = acctTmpDir.appendingPathComponent("HomeHostIsolation", isDirectory: true)
+                let desktopSentinel = isolatedHome.appendingPathComponent(".gemini/jetski-standalone-oauth-token")
+                try? FileManager.default.createDirectory(at: desktopSentinel.deletingLastPathComponent(), withIntermediateDirectories: true)
+                try? "desktop-sentinel-keep".data(using: .utf8)?.write(to: desktopSentinel)
+
+                var cliWriteOK = false
+                do {
+                    try AntigravityCredentialStore.writeAgyCLICredentials(
+                        account: personalAccount,
+                        appVersion: "2.40.0",
+                        syncKeychain: false,
+                        homeDir: isolatedHome
+                    )
+                    cliWriteOK = true
+                } catch {
+                    cliWriteOK = false
+                }
+                check(cliWriteOK, "writeAgyCLICredentials writes isolated CLI credential files")
+                let sentinelAfterCLI = (try? String(contentsOf: desktopSentinel, encoding: .utf8)) ?? ""
+                check(sentinelAfterCLI == "desktop-sentinel-keep", "writeAgyCLICredentials never touches jetski-standalone-oauth-token")
+                let agyTokenURL = isolatedHome.appendingPathComponent(".gemini/antigravity-cli/antigravity-oauth-token")
+                let oauthCredsURL = isolatedHome.appendingPathComponent(".gemini/oauth_creds.json")
+                let googleAcctsURL = isolatedHome.appendingPathComponent(".gemini/google_accounts.json")
+                let activeAcctURL = isolatedHome.appendingPathComponent(".gemini/antigravity/active_account.json")
+                let agyExists = FileManager.default.fileExists(atPath: agyTokenURL.path)
+                let oauthExists = FileManager.default.fileExists(atPath: oauthCredsURL.path)
+                let gaExists = FileManager.default.fileExists(atPath: googleAcctsURL.path)
+                let activeExists = FileManager.default.fileExists(atPath: activeAcctURL.path)
+                check(agyExists && oauthExists && gaExists && activeExists, "writeAgyCLICredentials creates all 4 CLI credential files")
+
+                var acpWriteOK = false
+                do {
+                    try AntigravityCredentialStore.writeACPPluginCredentials(
+                        account: personalAccount,
+                        syncKeychain: true,
+                        homeDir: isolatedHome,
+                        keychainURL: tempKeychain
+                    )
+                    acpWriteOK = true
+                } catch {
+                    acpWriteOK = false
+                }
+                check(acpWriteOK, "writeACPPluginCredentials writes ACP files and isolated Keychain")
+                let acpTokenURL = isolatedHome.appendingPathComponent(".gemini/antigravity-acp/acp_token.json")
+                let acpSettingsURL = isolatedHome.appendingPathComponent(".gemini/antigravity-acp/settings.json")
+                if let settingsData = try? Data(contentsOf: acpSettingsURL),
+                   let settingsObj = try? JSONSerialization.jsonObject(with: settingsData) as? [String: Any],
+                   let authObj = settingsObj["auth"] as? [String: Any] {
+                    check(authObj["type"] as? String == "oauth-personal", "writeACPPluginCredentials sets auth.type = oauth-personal")
+                } else {
+                    check(false, "writeACPPluginCredentials failed to write valid settings.json")
+                }
+                check(FileManager.default.fileExists(atPath: acpTokenURL.path), "writeACPPluginCredentials creates acp_token.json")
+
+                // 9. Passive 4-host active resolution via refresh_token reverse-matching (zero Keychain prompt)
+                let ideAccount = ManagedAccount(
+                    id: "acct-ide-01",
+                    email: "ide@corp.example",
+                    name: "IDE User",
+                    disabled: false,
+                    disabledReason: nil,
+                    token: AccountTokenInfo(
+                        accessToken: "ya29.ide-access",
+                        refreshToken: "1//ide-refresh",
+                        expiresIn: 3600,
+                        tokenType: "Bearer",
+                        expiryTimestamp: Int64(Date().timeIntervalSince1970) + 3600,
+                        projectId: nil,
+                        idToken: nil,
+                        oauthClientKey: nil,
+                        isGcpTos: true
+                    ),
+                    deviceProfile: AccountDeviceProfile.generate(),
+                    quota: nil,
+                    createdAtEpoch: Date().timeIntervalSince1970,
+                    lastUsedEpoch: nil
+                )
+                let ideStateDB = isolatedHome.appendingPathComponent("Library/Application Support/Antigravity IDE/User/globalStorage/state.vscdb")
+                try? FileManager.default.createDirectory(at: ideStateDB.deletingLastPathComponent(), withIntermediateDirectories: true)
+                var ideDB: OpaquePointer?
+                if sqlite3_open(ideStateDB.path, &ideDB) == SQLITE_OK, let ideDB {
+                    sqlite3_exec(ideDB, "CREATE TABLE ItemTable (key TEXT PRIMARY KEY, value TEXT);", nil, nil, nil)
+                    sqlite3_close(ideDB)
+                }
+                try? AntigravityCredentialStore.injectSQLiteState(dbURL: ideStateDB, account: ideAccount)
+                let resolvedHosts = AntigravityCredentialStore.resolvePassiveActiveHosts(
+                    accounts: [personalAccount, ideAccount],
+                    index: nil,
+                    liveDesktopEmail: nil,
+                    homeDir: isolatedHome
+                )
+                check(resolvedHosts.ide.id == ideAccount.id && resolvedHosts.ide.email == ideAccount.email, "resolvePassiveActiveHosts reverse-matches IDE by refresh_token")
+                check(resolvedHosts.agy.id == personalAccount.id, "resolvePassiveActiveHosts reverse-matches CLI by refresh_token")
+                check(resolvedHosts.plugin.id == personalAccount.id, "resolvePassiveActiveHosts reverse-matches ACP by refresh_token")
+            } else {
+                check(false, "Failed to create isolated temp Keychain for smoke test")
+            }
+
+            // 10. Audit regressions: effectiveIsGcpTos, hasSameQuotaData, mergeQuotaResponses, AccountStrategyPicker, automation config defaults
+            var personalFlaggedGcp = personalAccount
+            personalFlaggedGcp.token.isGcpTos = true
+            check(AntigravityCredentialStore.effectiveIsGcpTos(for: personalFlaggedGcp) == false, "effectiveIsGcpTos forces false for @gmail.com")
+            let corpGcp = ManagedAccount(
+                id: "acct-corp-gcp",
+                email: "dev@company.io",
+                name: nil,
+                disabled: false,
+                disabledReason: nil,
+                token: AccountTokenInfo(
+                    accessToken: "a",
+                    refreshToken: "r",
+                    expiresIn: 3600,
+                    tokenType: "Bearer",
+                    expiryTimestamp: 2_000_000_000,
+                    projectId: nil,
+                    idToken: nil,
+                    oauthClientKey: nil,
+                    isGcpTos: true
+                ),
+                deviceProfile: AccountDeviceProfile.generate(),
+                quota: nil,
+                createdAtEpoch: 1_800_000_000,
+                lastUsedEpoch: nil
+            )
+            check(AntigravityCredentialStore.effectiveIsGcpTos(for: corpGcp) == true, "effectiveIsGcpTos preserves true for enterprise domain")
+
+            let snapA = AccountQuotaSnapshot(
+                gemini: AccountPoolQuota(
+                    window5h: AccountWindowQuota(remainingFraction: 0.8, resetTimeEpoch: 1_800_000_000),
+                    window7d: AccountWindowQuota(remainingFraction: 0.6, resetTimeEpoch: 1_800_500_000)
+                ),
+                claude: AccountPoolQuota(
+                    window5h: AccountWindowQuota(remainingFraction: 0.4, resetTimeEpoch: 1_800_000_000),
+                    window7d: nil
+                ),
+                subscriptionTier: .pro,
+                rawTier: "pro",
+                isForbidden: false,
+                forbiddenReason: nil,
+                lastUpdatedEpoch: 100
+            )
+            var snapB = snapA
+            snapB.lastUpdatedEpoch = 999
+            check(snapA.hasSameQuotaData(as: snapB), "hasSameQuotaData ignores lastUpdatedEpoch-only changes")
+            var snapC = snapA
+            snapC.gemini.window5h?.remainingFraction = 0.75
+            check(!snapA.hasSameQuotaData(as: snapC), "hasSameQuotaData detects real quota changes")
+
+            let fixedNow = Date(timeIntervalSince1970: 1_800_000_000)
+            let iso = ISO8601DateFormatter()
+            iso.formatOptions = [.withInternetDateTime]
+            let farResetStr = iso.string(from: fixedNow.addingTimeInterval(48 * 3600))
+            let nearResetStr = iso.string(from: fixedNow.addingTimeInterval(3 * 3600))
+            let modelsFallback: [String: Any] = [
+                "models": [
+                    "gemini-2.5-pro": ["quotaInfo": ["remainingFraction": 0.25, "resetTime": farResetStr]],
+                    "gemini-3-pro": ["quotaInfo": ["remainingFraction": 0.72, "resetTime": nearResetStr]],
+                    "claude-sonnet": ["quotaInfo": ["remainingFraction": 0.55, "resetTime": farResetStr]]
+                ]
+            ]
+            let mergedFallback = GoogleOAuthService.mergeQuotaResponses(
+                summaryJSON: nil,
+                modelsJSON: modelsFallback,
+                tierKind: .pro,
+                rawTier: "pro",
+                now: fixedNow
+            )
+            check(abs((mergedFallback.gemini.window5h?.remainingFraction ?? 0) - 0.72) < 0.001, "mergeQuotaResponses picks max fraction across models in fallback")
+            check(mergedFallback.gemini.window5h?.resetTimeEpoch != nil, "mergeQuotaResponses keeps valid <=24h resetTime for 5h bucket")
+            check(mergedFallback.claude.window5h?.resetTimeEpoch == nil, "mergeQuotaResponses refuses to backfill >24h resetTime into 5h bucket")
+
+            // AccountStrategyPicker checks
+            let dummyToken = AccountTokenInfo(accessToken: "a", refreshToken: "r", expiresIn: 3600, tokenType: "Bearer", expiryTimestamp: 2_000_000_000, projectId: nil, idToken: nil, oauthClientKey: nil, isGcpTos: false)
+            let lowAcct = ManagedAccount(
+                id: "low",
+                email: "low@gmail.com",
+                name: nil,
+                disabled: false,
+                disabledReason: nil,
+                token: dummyToken,
+                deviceProfile: AccountDeviceProfile.generate(),
+                quota: AccountQuotaSnapshot(
+                    gemini: AccountPoolQuota(window5h: AccountWindowQuota(remainingFraction: 0.10, resetTimeEpoch: 1_800_005_000), window7d: nil),
+                    claude: AccountPoolQuota(window5h: AccountWindowQuota(remainingFraction: 0.50, resetTimeEpoch: 1_800_005_000), window7d: nil),
+                    subscriptionTier: .free,
+                    rawTier: "free",
+                    isForbidden: false,
+                    forbiddenReason: nil,
+                    lastUpdatedEpoch: 1_800_000_000
+                ),
+                createdAtEpoch: 1_800_000_000,
+                lastUsedEpoch: 100
+            )
+            let ultraAcct = ManagedAccount(
+                id: "ultra",
+                email: "ultra@gmail.com",
+                name: nil,
+                disabled: false,
+                disabledReason: nil,
+                token: dummyToken,
+                deviceProfile: AccountDeviceProfile.generate(),
+                quota: AccountQuotaSnapshot(
+                    gemini: AccountPoolQuota(window5h: AccountWindowQuota(remainingFraction: 0.65, resetTimeEpoch: 1_800_010_000), window7d: nil),
+                    claude: AccountPoolQuota(window5h: AccountWindowQuota(remainingFraction: 0.70, resetTimeEpoch: 1_800_010_000), window7d: nil),
+                    subscriptionTier: .ultra,
+                    rawTier: "ultra",
+                    isForbidden: false,
+                    forbiddenReason: nil,
+                    lastUpdatedEpoch: 1_800_000_000
+                ),
+                createdAtEpoch: 1_800_000_000,
+                lastUsedEpoch: 500
+            )
+            let highFreeAcct = ManagedAccount(
+                id: "high-free",
+                email: "high@gmail.com",
+                name: nil,
+                disabled: false,
+                disabledReason: nil,
+                token: dummyToken,
+                deviceProfile: AccountDeviceProfile.generate(),
+                quota: AccountQuotaSnapshot(
+                    gemini: AccountPoolQuota(window5h: AccountWindowQuota(remainingFraction: 0.92, resetTimeEpoch: 1_800_002_000), window7d: nil),
+                    claude: AccountPoolQuota(window5h: AccountWindowQuota(remainingFraction: 0.85, resetTimeEpoch: 1_800_002_000), window7d: nil),
+                    subscriptionTier: .free,
+                    rawTier: "free",
+                    isForbidden: false,
+                    forbiddenReason: nil,
+                    lastUpdatedEpoch: 50
+                ),
+                createdAtEpoch: 1_800_000_000,
+                lastUsedEpoch: 50
+            )
+            check(AccountStrategyPicker.shouldRotate(currentAccount: lowAcct, thresholdPct: 15, preference: .balanced) != nil, "AccountStrategyPicker triggers rotation when min(gemini,claude) <= threshold")
+            check(AccountStrategyPicker.shouldRotate(currentAccount: lowAcct, thresholdPct: 15, preference: .claude) == nil, "AccountStrategyPicker respects claude-only pool preference")
+            let pickedMax = AccountStrategyPicker.pickBestCandidate(from: [lowAcct, ultraAcct, highFreeAcct], excludingAccountId: lowAcct.id, thresholdPct: 15, strategy: .maxQuota, preference: .balanced)
+            let pickedTier = AccountStrategyPicker.pickBestCandidate(from: [lowAcct, ultraAcct, highFreeAcct], excludingAccountId: lowAcct.id, thresholdPct: 15, strategy: .tierFirst, preference: .balanced)
+            let pickedExpiring = AccountStrategyPicker.pickBestCandidate(from: [lowAcct, ultraAcct, highFreeAcct], excludingAccountId: lowAcct.id, thresholdPct: 15, strategy: .expiringSoon, preference: .balanced)
+            let pickedLeast = AccountStrategyPicker.pickBestCandidate(from: [lowAcct, ultraAcct, highFreeAcct], excludingAccountId: lowAcct.id, thresholdPct: 15, strategy: .leastUsed, preference: .balanced)
+            check(pickedMax?.id == highFreeAcct.id, "AccountStrategyPicker .maxQuota selects highest-quota candidate")
+            check(pickedTier?.id == ultraAcct.id, "AccountStrategyPicker .tierFirst prioritizes Ultra over Free")
+            check(pickedExpiring?.id == highFreeAcct.id, "AccountStrategyPicker .expiringSoon selects earliest resetTime")
+            check(pickedLeast?.id == highFreeAcct.id, "AccountStrategyPicker .leastUsed selects oldest lastUsedEpoch")
+
+            // Automation config defaults (strictly OFF) & 0600 persistence round-trip
+            let defaultAutoCfg = AccountAutomationConfig()
+            check(!defaultAutoCfg.autoSwitchEnabled && !defaultAutoCfg.quotaPollingEnabled && !defaultAutoCfg.syncCliOnSwitch, "AccountAutomationConfig defaults all toggles to OFF")
+            var customCfg = defaultAutoCfg
+            customCfg.autoSwitchEnabled = true
+            customCfg.exhaustionThresholdPct = 20
+            customCfg.strategy = .tierFirst
+            customCfg.poolPreference = .claude
+            try? AccountStore.saveAutomationConfig(customCfg, support: vaultSupport)
+            let cfgMode = (try? FileManager.default.attributesOfItem(atPath: vaultSupport.accountAutomationConfigURL.path)[.posixPermissions] as? NSNumber)?.intValue ?? 0
+            check((cfgMode & 0o777) == 0o600, "AccountAutomationConfig file has strict 0600 permissions")
+            let loadedCfg = AccountStore.loadAutomationConfig(support: vaultSupport)
+            check(loadedCfg.autoSwitchEnabled && loadedCfg.exhaustionThresholdPct == 20 && loadedCfg.strategy == .tierFirst && loadedCfg.poolPreference == .claude, "AccountAutomationConfig persists and reloads cleanly")
+
+            // 11. Audit defect regressions: external export preserves parent dir mode, IDE command matcher avoids false positives, IDE host isolation preserves desktop sentinel
+            let externalDir = acctTmpDir.appendingPathComponent("ExternalExportDir", isDirectory: true)
+            try? FileManager.default.createDirectory(at: externalDir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o755])
+            try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: externalDir.path)
+            let exportedFile = externalDir.appendingPathComponent("backup.json")
+            try? AppSupport.atomicWriteSecure(Data("{}".utf8), to: exportedFile, restrictParentDirectory: false)
+            let extDirMode = (try? FileManager.default.attributesOfItem(atPath: externalDir.path)[.posixPermissions] as? NSNumber)?.intValue ?? 0
+            let extFileMode = (try? FileManager.default.attributesOfItem(atPath: exportedFile.path)[.posixPermissions] as? NSNumber)?.intValue ?? 0
+            check((extDirMode & 0o777) == 0o755, "atomicWriteSecure(restrictParentDirectory: false) preserves external directory permissions")
+            check((extFileMode & 0o777) == 0o600, "atomicWriteSecure(restrictParentDirectory: false) still enforces 0600 on exported file")
+
+            check(
+                AccountSwitchEngine.isAntigravityIDEProcessCommand("/Applications/Antigravity IDE.app/Contents/MacOS/Antigravity IDE"),
+                "isAntigravityIDEProcessCommand matches real Antigravity IDE app bundle"
+            )
+            check(
+                !AccountSwitchEngine.isAntigravityIDEProcessCommand("/usr/bin/vim /Users/dev/antigravity-ide/README.md"),
+                "isAntigravityIDEProcessCommand rejects unrelated process mentioning antigravity-ide"
+            )
+
+            let ideIsoHome = acctTmpDir.appendingPathComponent("IDEHostIsolation", isDirectory: true)
+            let ideSentinel = ideIsoHome.appendingPathComponent(".gemini/jetski-standalone-oauth-token")
+            try? FileManager.default.createDirectory(at: ideSentinel.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try? "keep-desktop-token".data(using: .utf8)?.write(to: ideSentinel)
+            let ideIsoDB = ideIsoHome.appendingPathComponent("Library/Application Support/Antigravity IDE/User/globalStorage/state.vscdb")
+            try? FileManager.default.createDirectory(at: ideIsoDB.deletingLastPathComponent(), withIntermediateDirectories: true)
+            var isoDBPtr: OpaquePointer?
+            if sqlite3_open(ideIsoDB.path, &isoDBPtr) == SQLITE_OK, let isoDBPtr {
+                sqlite3_exec(isoDBPtr, "CREATE TABLE ItemTable (key TEXT PRIMARY KEY, value TEXT);", nil, nil, nil)
+                sqlite3_close(isoDBPtr)
+            }
+            try? AntigravityCredentialStore.applyHostCredentials(
+                hostFolder: "Antigravity IDE",
+                account: personalAccount,
+                appVersion: "2.40.0",
+                requireSQLite: true,
+                syncKeychain: false,
+                syncDesktopStandaloneToken: false,
+                homeDir: ideIsoHome
+            )
+            let ideSentinelAfter = (try? String(contentsOf: ideSentinel, encoding: .utf8)) ?? ""
+            check(ideSentinelAfter == "keep-desktop-token", "IDE host credential apply never overwrites Desktop jetski-standalone-oauth-token")
         }
 
         exit(tracker.hasFailed ? 1 : 0)

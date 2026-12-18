@@ -4,6 +4,7 @@ enum MainTab: String, CaseIterable, Identifiable {
     case proxy = "代理概览"
     case monitor = "实时监控"
     case usage = "用量与账单"
+    case accounts = "账号管理"
     case plugin = "应用内插件"
     case settings = "高级设置"
 
@@ -14,6 +15,7 @@ enum MainTab: String, CaseIterable, Identifiable {
         case .proxy: return "network.badge.shield.half.filled"
         case .monitor: return "gauge.with.dots.needle.33percent"
         case .usage: return "chart.bar.xaxis"
+        case .accounts: return "person.2.badge.key.fill"
         case .plugin: return "puzzlepiece.extension.fill"
         case .settings: return "slider.horizontal.3"
         }
@@ -24,6 +26,7 @@ enum MainTab: String, CaseIterable, Identifiable {
         case .proxy: return .blue
         case .monitor: return .teal
         case .usage: return .indigo
+        case .accounts: return .cyan
         case .plugin: return .purple
         case .settings: return .gray
         }
@@ -34,6 +37,7 @@ enum MainTab: String, CaseIterable, Identifiable {
         case .proxy: return L10n.t("代理概览", "Proxy Overview", lang)
         case .monitor: return L10n.t("实时监控", "Live Monitor", lang)
         case .usage: return L10n.t("用量与账单", "Usage & Billing", lang)
+        case .accounts: return L10n.t(zhHans: "账号管理", zhHant: "帳號管理", en: "Accounts", ru: "Аккаунты", lang)
         case .plugin: return L10n.t("应用内插件", "In-App Plugin", lang)
         case .settings: return L10n.t("高级设置", "Settings", lang)
         }
@@ -59,6 +63,14 @@ enum MainTab: String, CaseIterable, Identifiable {
                 "20-week token heatmap, daily trend & estimated API billing",
                 lang
             )
+        case .accounts:
+            return L10n.t(
+                zhHans: "Desktop / IDE / CLI / ACP 多账号切换、代理配额拉取与自动轮换",
+                zhHant: "Desktop / IDE / CLI / ACP 多帳號切換、代理配額拉取與自動輪換",
+                en: "Desktop / IDE / CLI / ACP multi-account vault, proxied 5h/7d quotas & auto-rotation",
+                ru: "Мультиаккаунт Desktop / IDE / CLI / ACP, квоты 5ч/7д через прокси и авторотация",
+                lang
+            )
         case .plugin:
             return L10n.t(
                 "将实时监控与账单看板直接嵌入 Antigravity 应用内部",
@@ -78,6 +90,7 @@ enum MainTab: String, CaseIterable, Identifiable {
 struct MainWindowView: View {
     @ObservedObject var appModel: AppModel
     @ObservedObject var monitorStore: MonitorStore
+    @ObservedObject var accountStore: AccountStore
     @ObservedObject var updateStore: UpdateStore
     @ObservedObject var antigravityUpdateStore: AntigravityUpdateStore
     @ObservedObject var geminiUpdateStore: AntigravityUpdateStore
@@ -142,6 +155,8 @@ struct MainWindowView: View {
                             MonitorDashboardView(appModel: appModel, monitorStore: monitorStore)
                         case .usage:
                             UsageHeatmapView(appModel: appModel, monitorStore: monitorStore)
+                        case .accounts:
+                            AccountsView(appModel: appModel, accountStore: accountStore)
                         case .plugin:
                             InAppPluginView(appModel: appModel)
                         case .settings:
@@ -392,6 +407,14 @@ struct MainWindowView: View {
 
                 if tab == .proxy {
                     proxySidebarBadge
+                } else if tab == .accounts, accountStore.totalAccountCount > 0 {
+                    Text("\(accountStore.totalAccountCount)")
+                        .font(.caption2.weight(.semibold))
+                        .monospacedDigit()
+                        .foregroundStyle(.cyan)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 1)
+                        .background(Capsule().fill(Color.cyan.opacity(0.14)))
                 } else if tab == .plugin {
                     pluginSidebarBadge
                 }

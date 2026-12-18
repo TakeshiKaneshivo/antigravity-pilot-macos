@@ -366,7 +366,7 @@ enum GeminiUpdateService {
         )
 
         let pilotVersion = (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String)?
-            .trimmingCharacters(in: .whitespacesAndNewlines) ?? "0.3.0"
+            .trimmingCharacters(in: .whitespacesAndNewlines) ?? "0.4.0"
         let candidates = AppUpdateService.candidateSessions(for: endpointURL, config: config, timeoutResource: 25)
         var lastError: Error?
 
