@@ -17,7 +17,7 @@
   <a href="README.md">简体中文</a> | <a href="README.zh-Hant.md">繁體中文</a> | <strong>English</strong> | <a href="README.ru.md">Русский</a>
 </p>
 
-A **zero-intrusion**, 100% native macOS companion for **Antigravity & Gemini**. Route Antigravity and Google Gemini Desktop through your local proxy without enabling Clash TUN mode, root daemons, or modifying `/Applications/Antigravity.app` or `/Applications/Gemini.app`, while getting native live context monitoring, shared quota pools, token usage billing, and an official in-app dashboard.
+A **zero-intrusion**, 100% native macOS companion for **Antigravity & Gemini**. Route Antigravity and Google Gemini Desktop through your local proxy without enabling Clash TUN mode, root daemons, or modifying `/Applications/Antigravity.app` or `/Applications/Gemini.app`, while getting native multi-account management & auto-rotation, live context monitoring, shared quota pools, token usage billing, and an official in-app dashboard.
 
 > [!NOTE]
 > **Project Unarchived & Back in Active Development**: While **Antigravity `≥ 2.39.0`** now natively supports following the macOS system proxy without TUN, **Google Gemini macOS Desktop (`/Applications/Gemini.app`)** still requires TUN mode. We have unarchived the project and added **zero-intrusion, root-free TUN-free proxy support for Gemini**:
@@ -76,6 +76,7 @@ A **zero-intrusion**, 100% native macOS companion for **Antigravity & Gemini**. 
 
 ## Key Features
 
+- **4-Host Multi-Account Management & Auto-Rotation (New in v0.4.0)**: Unified **Accounts** tab managing **Desktop / IDE / CLI / ACP** credentials with dual-window (`5h` / `7d`) Gemini & Claude quota bars, per-account device fingerprint isolation, and one-click Sync to All Hosts. Supports browser OAuth (auto-open or Copy Login Link for incognito/custom browsers), direct Refresh Token import, local 4-host discovery, and lenient JSON paste/file import & export. Eliminates repeated macOS Keychain password prompts via metadata-only checks, `0600` stripped template caching, and open-ACL writes. Includes opt-in quota-exhaustion auto-rotation (off by default), silent background quota polling (on by default at 15 min; 5/15/30/60 min), and one-click privacy masking.
 - **Antigravity + Gemini Dual-Target No-TUN Proxy & 0.1s Hot-Update**: Switch between `Antigravity` and `Gemini` in the top bar with automatic Antigravity `≥ 2.39.0` native-proxy detection; defaults to **Follow macOS System Proxy** (`SCDynamicStore`), and also supports manual multi-profile presets (7 built-in presets), RFC 1929 SOCKS5 username/password auth (Keychain-backed), shell proxy conflict detection, inline `agy` CLI proxy export copy, IPv4/IPv6, and `NO_PROXY` LAN bypass—with instant port/profile changes without rebuilding.
 - **3-Stage Health Check & Conflict Guard**: Live probe for TCP reachability, SOCKS5 handshake (including RFC 1929 auth), and `generate_204` latency; validates the proxy before prompting and gracefully quitting running instances.
 - **100% Native Live Monitor & Privacy Masking**: Expands Context Breakdown by default and tracks the `>200K` tier mark, compaction count, multi-model traces, step filters (anomalies / low cache / `>200K`), TTFT, generation speed, and dual-window (`5h` / `7d`) quota pools, with global one-click privacy masking.
@@ -160,7 +161,7 @@ Download `Antigravity-Pilot-v0.4.0-macOS13-universal.dmg` from [Releases](https:
 
 #### Step 2: Configure Proxy and Launch
 
-Open `/Applications/Antigravity Pilot.app` to access five native tabs: **Proxy Overview**, **Live Monitor**, **Usage & Billing**, **In-App Plugin**, and **Settings**.
+Open `/Applications/Antigravity Pilot.app` to access six native tabs: **Proxy Overview**, **Live Monitor**, **Usage & Billing**, **Accounts**, **In-App Plugin**, and **Settings**.
 
 1. Pick your target app at the top-left of **Proxy Overview**: **Antigravity** or **Gemini** (if Antigravity is `≥ 2.39.0`, Pilot shows a notice that it natively supports system proxy with a one-click jump to Gemini).
 2. **Follow System Proxy** is enabled by default (automatically reads active macOS SOCKS5/HTTP proxy settings). To configure custom ports or auth, switch to **Manual**, choose or create a **Profile** / **Preset** (`Clash 7890`, `Verge 7897`, `Clash 7891`, `Surge 6153`, `v2ray 10808`, `Sing-box 12334`, or `SOCKS 1080`), and optionally add SOCKS5 username/password credentials (stored in macOS Keychain).
@@ -224,6 +225,7 @@ rm -rf "$HOME/.gemini/config/plugins/antigravity-pilot"
 4. **Native Live Telemetry**: Discovers `~/.gemini/antigravity/daemon/hub_*.json` and queries proxy-free loopback Connect-RPC for context usage, performance metrics, multi-model traces, and shared quota pools.
 5. **Incremental Usage & Cost Estimates**: Incrementally scans Desktop + `agy` CLI + Gemini CLI session logs read-only into `usage_cache.json` (v5, including 24h hourly rhythm and `tool_calls`) by `size + mtime` and computes API costs, cache savings, and `>200K` tiered premiums via auto-synced `pricing-catalog.json` (overridable via `custom_pricing.json`).
 6. **Official In-App Dashboard, Hooks & ASAR Sync**: Serves a zero-JS, 0-token-refresh dashboard via official MCP Apps (SEP-1865) alongside native lifecycle `hooks.json` for instant task alerts (filtering Subagent/Swarm child completions via conversation hierarchy & running-child checks), and updates `app.asar` + `ElectronAsarIntegrity` with 4-byte Chromium Pickle alignment when applying the Pilot icon.
+7. **4-Host Multi-Account Switching & Zero-Prompt Keychain Sync**: Atomically updates host-specific SQLite Protobuf stores, `jetski-standalone-oauth-token`, CLI credentials, and ACP configs. For Antigravity `≥ 2.40.0` unified Keychain entries, Pilot checks entry existence without reading secrets, caches a stripped non-secret envelope template (`0600`), and replaces entries with delete + open-ACL add to avoid repeated macOS password prompts; all OAuth exchanges and quota polls reuse Pilot's local proxy.
 
 ---
 
@@ -295,6 +297,7 @@ When working properly, the capture server prints `captured login.example.test:44
 - [OkamiFeng/mac-antigravity-proxy-dylib](https://github.com/OkamiFeng/mac-antigravity-proxy-dylib): Antigravity Pilot originally evolved from an early version of this project. Thanks to the original author for the pioneering macOS dylib proxy injection and re-signing workflow.
 - [yuaotian/antigravity-proxy](https://github.com/yuaotian/antigravity-proxy): Inspired the network hooking approach (Windows DLL injection vs. `DYLD_INSERT_LIBRARIES` dylib injection on macOS).
 - [OpsinTech/AntigravityProxyLauncher](https://github.com/OpsinTech/AntigravityProxyLauncher): Referenced for macOS `Gemini.app` proxy and re-signing research.
+- [lbjlaq/Antigravity-Manager](https://github.com/lbjlaq/Antigravity-Manager): Referenced for Antigravity multi-account credential formats, 4-host switching, and macOS unified Keychain ACL handling.
 
 MIT License. See [LICENSE](LICENSE).
 

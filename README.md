@@ -17,7 +17,7 @@
   <strong>简体中文</strong> | <a href="README.zh-Hant.md">繁體中文</a> | <a href="README.en.md">English</a> | <a href="README.ru.md">Русский</a>
 </p>
 
-专为 macOS 打造的 **Antigravity & Gemini 零侵入原生伴侣**。无需开启 Clash TUN 模式，也不改动原版 `/Applications/Antigravity.app` 与 `/Applications/Gemini.app`，免 Root 让代理流量稳定走本机代理，并提供纯原生实时监控、配额池、用量账单与官方应用内看板。
+专为 macOS 打造的 **Antigravity & Gemini 零侵入原生伴侣**。无需开启 Clash TUN 模式，也不改动原版 `/Applications/Antigravity.app` 与 `/Applications/Gemini.app`，免 Root 让代理流量稳定走本机代理，并提供纯原生多账号切换与守护、实时监控、配额池、用量账单与官方应用内看板。
 
 > [!NOTE]
 > **项目已恢复活跃维护（Unarchived）**：虽然 **Antigravity `≥ 2.39.0`** 已原生支持不开 TUN 走系统代理，但 **Google Gemini macOS 桌面端（`/Applications/Gemini.app`）** 目前仍依赖 TUN 模式，因此本项目重新恢复更新并新增 **Gemini 零侵入免 Root 代理支持**：
@@ -76,6 +76,7 @@
 
 ## 主要功能
 
+- **四宿主多账号切换与自动轮换守护（v0.4.0 新增）**：新增独立「账号管理」页，统一管理 **Desktop / IDE / CLI / ACP** 四宿主凭据，支持 `5h` / `7d` 双窗口 Gemini & Claude 共享配额池一览、设备指纹隔离与一键同步至全部宿主；支持浏览器 OAuth（含复制登录链接至无痕/自定义浏览器）、Refresh Token、本机四宿主扫描及宽松 JSON 粘贴/文件导入导出；通过脱敏模板缓存与开放 ACL 写入彻底消除 macOS 钥匙串重复密码弹窗；内置可选额度耗尽自动轮换（默认关闭）与定时静默配额轮询（默认开启，5/15/30/60 分钟可选）及一键隐私遮挡。
 - **Antigravity + Gemini 双目标免 TUN 代理与 0.1 秒热更新**：顶部胶囊一键切换 `Antigravity` / `Gemini`，自动检测 Antigravity `≥ 2.39.0` 原生代理支持并提示；默认「跟随 macOS 系统代理（`SCDynamicStore`）」，也支持手动多配置方案（Profiles）、7 组常用预设、RFC 1929 SOCKS5 账密认证（Keychain 存储）、Shell 代理冲突检测、内联复制 `agy` CLI 代理命令与 `NO_PROXY` 局域网绕过，改端口免重建秒开。
 - **三阶健康检测与冲突防护**：实时验证「TCP 端口 → SOCKS5 握手（含 RFC 1929 认证）→ 外网 `generate_204`」链路与 ENV 端口，先校验代理再提示并一键优雅退出运行中实例。
 - **纯原生实时监控与隐私遮挡**：默认展开上下文构成并追踪 `>200K` 阶梯线、累计压缩次数、多模型轨迹、步骤筛选（异常/低缓存/`>200K`）、TTFT、生成速度及 `5h` / `7d` 双窗口共享配额池；支持全局一键隐私遮挡。
@@ -160,7 +161,7 @@ brew install --cask antigravity-pilot
 
 #### Step 2: 配置代理并启动
 
-打开 `/Applications/Antigravity Pilot.app`，左侧边栏提供五个原生页面：**代理概览**、**实时监控**、**用量与账单**、**应用内插件**、**高级设置**。
+打开 `/Applications/Antigravity Pilot.app`，左侧边栏提供六个原生页面：**代理概览**、**实时监控**、**用量与账单**、**账号管理**、**应用内插件**、**高级设置**。
 
 1. 在「代理概览」顶部左上角选择目标应用：**Antigravity** 或 **Gemini**（若 Antigravity 版本 `≥ 2.39.0`，界面会提示已原生支持系统代理，可一键切换至 Gemini）。
 2. 默认即采用 **跟随系统代理**（自动读取 macOS 系统 SOCKS5/HTTP 代理）；如需独立端口，切换至 **手动配置**，在「配置方案 / 常用预设」中选择代理客户端（内置 `Clash 7890`、`Verge 7897`、`Clash 7891`、`Surge 6153`、`v2ray 10808`、`Sing-box 12334`、`SOCKS 1080` 7 组预设），或按需填写 Host、端口与可选 SOCKS5 用户名/密码（密码仅存入 macOS Keychain）。
@@ -224,6 +225,7 @@ rm -rf "$HOME/.gemini/config/plugins/antigravity-pilot"
 4. **原生实时监控**：自动发现本地 `~/.gemini/antigravity/daemon/hub_*.json`，通过禁用代理的回环 Connect-RPC 读取上下文占用、性能指标、多模型轨迹与模型共享配额池。
 5. **增量用量与账单**：按 `size + mtime` 增量只读扫描 Desktop + `agy` CLI + Gemini CLI 会话日志并缓存至 `usage_cache.json`（v5，含 24h 节律与 `tool_calls`），结合自动同步的 `pricing-catalog.json`（支持 `custom_pricing.json` 覆写）精确核算 API 费用、缓存实省与 `>200K` 阶梯溢价。
 6. **官方应用内看板、Hooks 与图标同步**：通过官方 MCP Apps（SEP-1865）与原生生命周期 `hooks.json` 提供零 JS 注入、0 Token 刷新的应用内看板及秒级任务通知（配合会话树与子代理运行态过滤 Subagent / Swarm 误报）；切换 Pilot 图标时同步按 Chromium Pickle 4 字节对齐更新 `app.asar` 与 `ElectronAsarIntegrity`。
+7. **四宿主多账号切换与免弹窗钥匙串同步**：按目标宿主原子同步 SQLite Protobuf 状态库、`jetski-standalone-oauth-token`、CLI 凭据与 ACP 配置；针对 Antigravity `≥ 2.40.0` 统一钥匙串，先以无密文方式探测条目并缓存脱敏后的非敏感模板（`0600`），切换时采用先删后建并赋予开放 ACL 的策略，避免 macOS 钥匙串重复弹窗；所有 OAuth 换票与配额拉取均自动复用 Pilot 本地代理。
 
 ---
 
@@ -295,6 +297,7 @@ AG_PROXY=socks5://127.0.0.1:18081 AG_PROXY_LOG=1 \
 - [OkamiFeng/mac-antigravity-proxy-dylib](https://github.com/OkamiFeng/mac-antigravity-proxy-dylib)：本项目最初基于该项目的早期版本演进与重构而来，感谢原作者在 macOS dylib 代理注入与签名流程上的开创性工作。
 - [yuaotian/antigravity-proxy](https://github.com/yuaotian/antigravity-proxy)：感谢 Windows 版本的 DLL 注入代理拦截思路启发（本项目在 macOS 上采用 `DYLD_INSERT_LIBRARIES` 注入 dylib 实现）。
 - [OpsinTech/AntigravityProxyLauncher](https://github.com/OpsinTech/AntigravityProxyLauncher)：感谢在 macOS Gemini.app 代理与重签名差异分析上的参考启发。
+- [lbjlaq/Antigravity-Manager](https://github.com/lbjlaq/Antigravity-Manager)：感谢在 Antigravity 多账号凭据结构、四宿主切换与 macOS 统一钥匙串 ACL 处理上的参考启发。
 
 MIT License。详见 [LICENSE](LICENSE)。
 
