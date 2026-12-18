@@ -27,7 +27,7 @@ Options:
   -h, --help           Show this help.
 
 Environment overrides:
-  APP_VERSION  Bundle short version & DMG version (default: 0.2.4)
+  APP_VERSION  Bundle short version & DMG version (default: 0.3.0)
   MIN_MACOS    Minimum supported macOS version (default: 13.0)
   ARCHS        Space-separated architectures (default: "arm64 x86_64", or host arch with --native)
   SDKROOT      macOS SDK path (default: xcrun --show-sdk-path)
@@ -94,7 +94,7 @@ mkdir -p "$BUILD_DIR" "$HASH_CACHE_DIR" "$ICON_CACHE_DIR" "$MODULE_CACHE_DIR" "$
 
 CC="${CC:-clang}"
 SWIFTC="${SWIFTC:-swiftc}"
-APP_VERSION="${APP_VERSION:-0.2.4}"
+APP_VERSION="${APP_VERSION:-0.3.0}"
 MIN_MACOS="${MIN_MACOS:-13.0}"
 if [[ "$NATIVE_ONLY" -eq 1 ]]; then
   ARCHS="$(uname -m)"
@@ -373,6 +373,9 @@ if command -v "$SWIFTC" >/dev/null 2>&1; then
   cp "$BUILD_DIR/antigravity-pilot-mcp" "$APP_RESOURCES/antigravity-pilot-mcp"
   cp "$MCP_HTML" "$APP_RESOURCES/pilot-mcp-dashboard.html"
   cp "$ROOT/icon.png" "$APP_RESOURCES/icon.png"
+  if [[ -f "$ROOT/gemini-pilot-icon.png" ]]; then
+    cp "$ROOT/gemini-pilot-icon.png" "$APP_RESOURCES/gemini-pilot-icon.png"
+  fi
   if [[ -f "$ROOT/pricing-catalog.json" ]]; then
     cp "$ROOT/pricing-catalog.json" "$APP_RESOURCES/pricing-catalog.json"
   fi
@@ -433,6 +436,39 @@ if command -v "$SWIFTC" >/dev/null 2>&1; then
     printf '[built] antigravity-pilot.icns\n'
   fi
   cp "$CACHED_ICNS" "$APP_RESOURCES/antigravity-pilot.icns"
+
+  if [[ -f "$ROOT/gemini-pilot-icon.png" ]]; then
+    GEMINI_ICNS_HASH="$(hash_files_and_key "gemini-icns-v1" "$ROOT/gemini-pilot-icon.png")"
+    GEMINI_ICNS_HASH_FILE="$HASH_CACHE_DIR/gemini-icon-icns.sha256"
+    CACHED_GEMINI_ICNS="$ICON_CACHE_DIR/gemini-pilot.icns"
+    if [[ -f "$CACHED_GEMINI_ICNS" && -f "$GEMINI_ICNS_HASH_FILE" ]] && [[ "$(cat "$GEMINI_ICNS_HASH_FILE")" == "$GEMINI_ICNS_HASH" ]]; then
+      printf '[cache hit] gemini-pilot.icns\n'
+    else
+      rm -f "$GEMINI_ICNS_HASH_FILE"
+      GEMINI_ICONSET="$BUILD_DIR/gemini-pilot.iconset"
+      rm -rf "$GEMINI_ICONSET"
+      mkdir -p "$GEMINI_ICONSET"
+      sips -z 16 16 "$ROOT/gemini-pilot-icon.png" --out "$GEMINI_ICONSET/icon_16x16.png" >/dev/null
+      sips -z 32 32 "$ROOT/gemini-pilot-icon.png" --out "$GEMINI_ICONSET/icon_16x16@2x.png" >/dev/null
+      sips -z 32 32 "$ROOT/gemini-pilot-icon.png" --out "$GEMINI_ICONSET/icon_32x32.png" >/dev/null
+      sips -z 64 64 "$ROOT/gemini-pilot-icon.png" --out "$GEMINI_ICONSET/icon_32x32@2x.png" >/dev/null
+      sips -z 128 128 "$ROOT/gemini-pilot-icon.png" --out "$GEMINI_ICONSET/icon_128x128.png" >/dev/null
+      sips -z 256 256 "$ROOT/gemini-pilot-icon.png" --out "$GEMINI_ICONSET/icon_128x128@2x.png" >/dev/null
+      sips -z 256 256 "$ROOT/gemini-pilot-icon.png" --out "$GEMINI_ICONSET/icon_256x256.png" >/dev/null
+      sips -z 512 512 "$ROOT/gemini-pilot-icon.png" --out "$GEMINI_ICONSET/icon_256x256@2x.png" >/dev/null
+      sips -z 512 512 "$ROOT/gemini-pilot-icon.png" --out "$GEMINI_ICONSET/icon_512x512.png" >/dev/null
+      sips -z 1024 1024 "$ROOT/gemini-pilot-icon.png" --out "$GEMINI_ICONSET/icon_512x512@2x.png" >/dev/null
+      TMP_GEMINI_ICNS="$ICON_CACHE_DIR/.gemini-pilot.tmp.$$.icns"
+      rm -f "$TMP_GEMINI_ICNS"
+      iconutil -c icns "$GEMINI_ICONSET" -o "$TMP_GEMINI_ICNS"
+      mv "$TMP_GEMINI_ICNS" "$CACHED_GEMINI_ICNS"
+      rm -rf "$GEMINI_ICONSET"
+      printf '%s\n' "$GEMINI_ICNS_HASH" > "${GEMINI_ICNS_HASH_FILE}.tmp"
+      mv "${GEMINI_ICNS_HASH_FILE}.tmp" "$GEMINI_ICNS_HASH_FILE"
+      printf '[built] gemini-pilot.icns\n'
+    fi
+    cp "$CACHED_GEMINI_ICNS" "$APP_RESOURCES/gemini-pilot.icns"
+  fi
 
   cat >"$APP_CONTENTS/Info.plist" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>

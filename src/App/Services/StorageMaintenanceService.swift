@@ -747,7 +747,7 @@ enum StorageMaintenanceService {
     private static func currentPilotVersion() -> String {
         let raw = (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String)?
             .trimmingCharacters(in: .whitespacesAndNewlines)
-        return (raw?.isEmpty == false) ? raw! : "0.2.4"
+        return (raw?.isEmpty == false) ? raw! : "0.3.0"
     }
 
     private static func currentPilotBuild() -> String {

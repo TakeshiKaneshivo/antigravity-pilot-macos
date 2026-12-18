@@ -9,7 +9,7 @@
   <img src="https://img.shields.io/badge/Arch-Universal%20(arm64%20%2B%20x86__64)-34C759?style=flat-square" alt="Universal arm64 + x86_64">
   <img src="https://img.shields.io/badge/Design-Zero--Intrusion-5856D6?style=flat-square" alt="Zero-Intrusion">
   <img src="https://img.shields.io/badge/License-MIT-gray?style=flat-square" alt="MIT License">
-  <img src="https://img.shields.io/badge/Desktop%20App-Discontinued-orange?style=flat-square" alt="Desktop App Discontinued">
+  <img src="https://img.shields.io/badge/Desktop%20App-Active%20(AG%20%2B%20Gemini)-brightgreen?style=flat-square" alt="Desktop App Active (Antigravity + Gemini)">
   <img src="https://img.shields.io/badge/Dashboard%20Plugin-Available-brightgreen?style=flat-square" alt="Dashboard Plugin Available">
 </p>
 
@@ -17,13 +17,14 @@
   <a href="README.md">简体中文</a> | <strong>繁體中文</strong> | <a href="README.en.md">English</a> | <a href="README.ru.md">Русский</a>
 </p>
 
-專為 macOS 打造的 **Antigravity 零侵入原生伴侶**。無需開啟 Clash TUN 模式，也不改動原版 `/Applications/Antigravity.app`，讓 Antigravity 穩定經由本機代理連線，並提供純原生即時監控、配額池、用量帳單與官方應用內看板。
+專為 macOS 打造的 **Antigravity & Gemini 零侵入原生伴侶**。無需開啟 Clash TUN 模式，也不改動原版 `/Applications/Antigravity.app` 與 `/Applications/Gemini.app`，免 Root 讓代理流量穩定經由本機代理連線，並提供純原生即時監控、配額池、用量帳單與官方應用內看板。
 
-> [!IMPORTANT]
-> **專案狀態說明**：由於新版 **Antigravity** 已原生支援走系統代理，**`Antigravity Pilot.app` 桌面端已停止更新**（下文保留桌面端章節作為歷史歸檔參考）。
+> [!NOTE]
+> **專案已恢復活躍維護（Unarchived）**：雖然 **Antigravity `≥ 2.39.0`** 已原生支援不開 TUN 走系統代理，但 **Google Gemini macOS 桌面端（`/Applications/Gemini.app`）** 目前仍依賴 TUN 模式，因此本專案重新恢復更新並新增 **Gemini 零侵入免 Root 代理支援**：
 >
-> - **僅需監控與帳單看板**：應用內看板外掛仍可正常使用，直接安裝獨立發佈的 **[`plugin` 分支](https://github.com/TakeshiKaneshivo/antigravity-pilot-macos/tree/plugin)** 即可（即時上下文監控、共享配額池與 1 年用量/帳單看板），無需安裝桌面端。
-> - **仍需桌面伴侶獨有功能**：若你仍需要**常駐選單列即時指標（配額/上下文/執行數）與登入自動啟動**、**工作階段執行期間自動防系統休眠（允許螢幕息屏）**，或**原生 macOS 系統通知**（任務完成/異常、等待輸入或審批、共享配額池低配額預警 `≤20%` 與恢復通知 `≥80%`、高上下文預警 `≥80%` 或跨過 `200K`），仍然可以前往 [Releases](https://github.com/TakeshiKaneshivo/antigravity-pilot-macos/releases) 或依下方[桌面端伴侶](#桌面端伴侶已停止更新--歷史歸檔)說明下載使用桌面端。
+> - **Gemini 免 TUN 代理**：主介面頂部一鍵切換 `Antigravity` / `Gemini`，沿用與 Antigravity 一致的隔離副本架構，免 Root 透過 macOS `Network.framework` 程序級 SOCKS5 代理 + `HTTPS_PROXY` + POSIX hook 接管流量，完全不修改原版應用、不重置 TCC / Keychain；並提供 3 套 Gemini 副本圖示樣式（含「彩虹抱星貓」）。
+> - **Antigravity `≥ 2.39.0` 與伴侶功能**：偵測到原版 Antigravity `≥ 2.39.0` 時介面會自動提示已原生支援系統代理；同時仍可繼續使用桌面端獨有的**常駐選單列即時指標與登入自動啟動**、**執行中自動防系統休眠（允許螢幕息屏）**與**原生 macOS 系統通知**。
+> - **僅需監控與帳單看板**：亦可直接安裝獨立發佈的 **[`plugin` 分支](https://github.com/TakeshiKaneshivo/antigravity-pilot-macos/tree/plugin)** 應用內看板外掛（即時上下文監控、共享配額池與 1 年用量/帳單看板），無需安裝桌面端。
 
 ---
 
@@ -65,8 +66,8 @@
 
 | 維度 | Antigravity Pilot for macOS |
 | :--- | :--- |
-| **原版應用** | `/Applications/Antigravity.app` **預設唯讀不注入**；僅當你主動點擊「一鍵更新原版並重建」且新套件通過 SHA-512 與 Google 官方簽章校驗後才原子替換官方原套件 |
-| **網路代理** | **免 TUN 精準分流**：僅代理 Antigravity 及其子程序，區域網路 CIDR 直連繞過 |
+| **原版應用** | `/Applications/Antigravity.app` 與 `/Applications/Gemini.app` **預設唯讀不注入**，不觸碰 TCC 權限與 Keychain；僅當你主動點擊「一鍵更新原版並重建」且新套件通過 SHA-512 與 Google 官方簽章校驗後才原子替換 Antigravity 原套件 |
+| **網路代理** | **免 TUN、免 Root 精準分流**：僅代理目標應用及其子程序，區域網路 CIDR 直連繞過；Gemini 透過 `Network.framework` 程序級 SOCKS5 + `HTTPS_PROXY` + POSIX hook 接管，無需系統級 Root Daemon |
 | **監控擷取** | **零 JS 注入、零 CDP**：純原生 SwiftUI 讀取本機常駐服務唯讀 RPC 與日誌歸檔 |
 | **應用內看板** | **官方 MCP Apps (SEP-1865)**：安裝至使用者外掛目錄，原版與代理版通用 |
 | **解除安裝還原** | 所有資料均在 `~/Library/Application Support/Antigravity Pilot/` 與 `~/.gemini/config/plugins/antigravity-pilot/`，刪除即徹底還原 |
@@ -75,13 +76,13 @@
 
 ## 主要功能
 
-- **免 TUN 代理與 0.1 秒熱更新**：預設支援「跟隨 macOS 系統代理（`SCDynamicStore`）」，亦支援手動多設定方案（Profiles）、7 組常用預設、RFC 1929 SOCKS5 帳密驗證（Keychain 儲存）、Shell 代理衝突偵測、內嵌複製 `agy` CLI 代理指令與 `NO_PROXY` 區網繞過，改連接埠免重建秒開。
+- **Antigravity + Gemini 雙目標免 TUN 代理與 0.1 秒熱更新**：頂部膠囊一鍵切換 `Antigravity` / `Gemini`，自動偵測 Antigravity `≥ 2.39.0` 原生代理支援並提示；預設「跟隨 macOS 系統代理（`SCDynamicStore`）」，亦支援手動多設定方案（Profiles）、7 組常用預設、RFC 1929 SOCKS5 帳密驗證（Keychain 儲存）、Shell 代理衝突偵測、內嵌複製 `agy` CLI 代理指令與 `NO_PROXY` 區網繞過，改連接埠免重建秒開。
 - **三階健康偵測與衝突防護**：即時驗證「TCP 連接埠 → SOCKS5 交握（含 RFC 1929 驗證）→ 外網 `generate_204`」鏈路與 ENV 連接埠，先校驗代理再提示並一鍵優雅結束執行中執行個體。
 - **純原生即時監控與隱私遮擋**：預設展開上下文構成並追蹤 `>200K` 階梯線、累計壓縮次數、多模型軌跡、步驟篩選（異常/低快取/`>200K`）、TTFT、輸出速度及 `5h` / `7d` 雙視窗共享配額池；支援全域一鍵隱私遮擋。
 - **用量熱力圖與深度遙測**：20 週熱力圖、14 日趨勢與 24 小時活躍節律切換、Agent 工具呼叫矩陣（`tool_calls`）、專案工作區下鑽及 Desktop + `agy` CLI + Gemini CLI 三源篩選與歸因，支援快取實省、`>200K` 階梯溢價分析與按費用 (`$`) / Token / 工具排行（同步至應用內看板及 4 套莫蘭迪配色）。
 - **長任務護航與智慧通知**：進階設定提供 6 項獨立開關：執行中自動防休眠（IOKit 斷言，允許螢幕息屏）、任務完成/異常（內建 Subagent / Swarm 子任務完成三層防誤報攔截）、等待審批/回覆、配額重置恢復及低配額預警（`≤20%`）預設開啟，高上下文預警（`≥80%` / 跨過 `200K`）預設關閉，支援 `hooks.json` 秒級觸發與背景防打擾。
 - **選單列雙視圖與官方應用內外掛**：常駐選單列支援指標獨立開關、左右拖曳排序與圖示左/右位置切換，以及「即時監控 / 今日用量」純點擊雙視圖切換（Profile 快切、今日快取率與 24h 迷你節律），原版更新原生系統通知；一鍵嵌入 0 Token 重新整理的應用內看板。
-- **安全維運與多語言**：支援可選持久化本機自簽章（跨重建保留 macOS 資料夾權限）、白名單快取移入垃圾桶清理及一鍵原位還原、設定備份/恢復、脫敏診斷包匯出、直連/代理 SHA-256 自更新、3 種代理副本圖示樣式（角標 / 原版 / Pilot）與四語介面。
+- **安全維運與多語言**：支援可選持久化本機自簽章（跨重建保留 macOS 資料夾權限）、白名單快取移入垃圾桶清理及一鍵原位還原、設定備份/恢復、脫敏診斷包匯出、直連/代理 SHA-256 自更新、Antigravity / Gemini 各自獨立的 3 種副本圖示樣式（角標 / 原版 / Pilot，Gemini Pilot 採用「彩虹抱星貓」）與四語介面。
 
 ---
 
@@ -91,8 +92,8 @@
 - [零侵入設計](#零侵入設計)
 - [主要功能](#主要功能)
 - [快速開始](#快速開始)
-  - [僅安裝應用內看板外掛（推薦）](#僅安裝應用內看板外掛推薦)
-  - [桌面端伴侶（已停止更新 · 歷史歸檔）](#桌面端伴侶已停止更新--歷史歸檔)
+  - [僅安裝應用內看板外掛](#僅安裝應用內看板外掛)
+  - [桌面端伴侶（Antigravity + Gemini）](#桌面端伴侶antigravity--gemini)
 - [日常使用與維護](#日常使用與維護)
 - [主要功能實現原理](#主要功能實現原理)
 - [本機建置與測試](#本機建置與測試)
@@ -105,7 +106,7 @@
 
 ## 快速開始
 
-### 僅安裝應用內看板外掛（推薦）
+### 僅安裝應用內看板外掛
 
 無需安裝 `Antigravity Pilot.app`，一行指令即可安裝來自 [`plugin` 分支](https://github.com/TakeshiKaneshivo/antigravity-pilot-macos/tree/plugin) 的官方 MCP Apps 看板外掛（支援 macOS 13.0+ `arm64` & `x86_64` Universal，0 Token 重新整理，無需重新啟動 Antigravity，重複執行即可更新）：
 
@@ -124,15 +125,13 @@ git clone --depth 1 -b plugin https://github.com/TakeshiKaneshivo/antigravity-pi
 
 ---
 
-### 桌面端伴侶（已停止更新 · 歷史歸檔）
-
-> **提示**：由於新版 Antigravity 已支援直接走系統代理，`Antigravity Pilot.app` 不再更新；但若你仍需**選單列常駐指標與登入自啟**、**執行中防休眠**及**任務/審批/配額/上下文系統通知**等桌面伴侶功能，仍然可以繼續下載使用。
+### 桌面端伴侶（Antigravity + Gemini）
 
 #### 系統需求
 
-- **macOS 13.0 (Ventura) 及以上**（支援 Apple Silicon `arm64` 與 Intel `x86_64` Universal）
+- **macOS 13.0 (Ventura) 及以上**（支援 Apple Silicon `arm64` 與 Intel `x86_64` Universal；Gemini 程序級 `Network.framework` SOCKS5 代理需 **macOS 14.0+**）
 - **Xcode Command Line Tools**（產生/重建本機代理副本時用於重簽署，未安裝可執行 `xcode-select --install`）
-- 本機已安裝原版 **`/Applications/Antigravity.app`**（Release 套件不含原版應用）
+- 本機已安裝原版 **`/Applications/Antigravity.app`** 和/或 **`/Applications/Gemini.app`**（Release 套件不含原版應用）
 
 #### Step 1: 下載並安裝 Antigravity Pilot.app
 
@@ -151,7 +150,7 @@ brew install --cask antigravity-pilot
 
 **方式 C：手動下載 DMG**
 
-前往 [Releases](https://github.com/TakeshiKaneshivo/antigravity-pilot-macos/releases) 下載 `Antigravity-Pilot-v0.2.4-macOS13-universal.dmg`（或參考[本機建置與測試](#本機建置與測試)自行編譯），開啟映像檔後將 `Antigravity Pilot.app` 拖入 `Applications`。
+前往 [Releases](https://github.com/TakeshiKaneshivo/antigravity-pilot-macos/releases) 下載 `Antigravity-Pilot-v0.3.0-macOS13-universal.dmg`（或參考[本機建置與測試](#本機建置與測試)自行編譯），開啟映像檔後將 `Antigravity Pilot.app` 拖入 `Applications`。
 
 > **提示**：應用採用本機 ad-hoc 簽章，若經瀏覽器下載並首次開啟時出現「**已損毀，無法打開**」或「**無法驗證開發者**」，改用方式 A / B 或執行以下指令清除隔離屬性即可：
 >
@@ -163,8 +162,9 @@ brew install --cask antigravity-pilot
 
 開啟 `/Applications/Antigravity Pilot.app`，左側邊欄提供五個原生頁面：**代理概覽**、**即時監控**、**用量與帳單**、**應用內外掛**、**進階設定**。
 
-1. 預設即採用 **跟隨系統代理**（自動讀取 macOS 系統 SOCKS5/HTTP 代理）；如需獨立連接埠，切換至 **手動設定**，在「設定方案 / 常用預設」中選擇代理軟體（內建 `Clash 7890`、`Verge 7897`、`Clash 7891`、`Surge 6153`、`v2ray 10808`、`Sing-box 12334`、`SOCKS 1080` 7 組預設），或依需求填寫 Host、連接埠與可選 SOCKS5 使用者名稱/密碼（密碼僅存入 macOS Keychain）。
-2. 確認三階健康鏈全綠後，點擊頂部卡片**右上角**的 **重建副本並啟動**（已存在同版本副本時顯示 **儲存並極速啟動**）。如需讓終端機裡的 `agy` CLI 走同一代理，可直接於「核心代理設定」底部網址列右側點擊 **複製 CLI**。
+1. 在「代理概覽」頂部左上角選擇目標應用：**Antigravity** 或 **Gemini**（若 Antigravity 版本 `≥ 2.39.0`，介面會提示已原生支援系統代理，可一鍵切換至 Gemini）。
+2. 預設即採用 **跟隨系統代理**（自動讀取 macOS 系統 SOCKS5/HTTP 代理）；如需獨立連接埠，切換至 **手動設定**，在「設定方案 / 常用預設」中選擇代理軟體（內建 `Clash 7890`、`Verge 7897`、`Clash 7891`、`Surge 6153`、`v2ray 10808`、`Sing-box 12334`、`SOCKS 1080` 7 組預設），或依需求填寫 Host、連接埠與可選 SOCKS5 使用者名稱/密碼（密碼僅存入 macOS Keychain）。
+3. 確認三階健康鏈全綠後，點擊頂部卡片**右上角**的 **重建副本並啟動**（已存在同版本副本時顯示 **儲存並極速啟動**）。如需讓終端機裡的 `agy` CLI 走同一代理，可直接於「核心代理設定」底部網址列右側點擊 **複製 CLI**。
 
 #### Step 3: Dock 單圖示秒開與選單列常駐
 
@@ -178,8 +178,8 @@ brew install --cask antigravity-pilot
 
 ### 圖示切換與自訂圖示
 
-- **切換內建樣式**：在主視窗「應用圖示樣式」可隨時在 **角標（推薦）**、**原版** 與 **Pilot** 間切換（僅作用於代理副本，`/Applications/Antigravity Pilot.app` 伴侶始終保持 `PILOT` 圖示以便區分）。
-- **自訂 PNG 圖示**：替換倉庫根目錄 `icon.png`（建議 `1024×1024` 透明底、置中 `824×824`、留白 `100 px`）或 `menubar-icon.png`（自訂單色選單列圖示），再執行 `./build.sh` 即可。
+- **切換內建樣式**：在主視窗「應用圖示樣式」可依目標應用分別在 **角標（推薦）**、**原版** 與 **Pilot** 間切換（Gemini 的 Pilot 樣式採用「彩虹抱星貓」圖示；僅作用於對應代理副本，`/Applications/Antigravity Pilot.app` 伴侶始終保持 `PILOT` 圖示以便區分）。
+- **自訂 PNG 圖示**：替換倉庫根目錄 `icon.png`、`gemini-pilot-icon.png`（建議 `1024×1024` 透明底、置中 `824×824`、留白 `100 px`）或 `menubar-icon.png`（自訂單色選單列圖示），再執行 `./build.sh` 即可。
 
 ### 更新 Pilot 與原版 Antigravity
 
@@ -200,9 +200,11 @@ brew install --cask antigravity-pilot
 
 ### 解除安裝與清理
 
+- **僅解除安裝單一代理副本**：在「代理概覽」主按鈕右側點擊 **`⋯` → 解除安裝代理副本…**，即可僅將對應的隔離副本（`Antigravity-Pilot.app` 或 `Gemini-Pilot.app`）移入垃圾桶，不影響原版應用、登入狀態與 Pilot 監控功能。
+- **完整解除安裝 Antigravity Pilot**：
 1. 若安裝了應用內看板，可在 **應用內外掛** 分頁點擊 **解除安裝**。
 2. 結束 Antigravity 與選單列中的 Antigravity Pilot，取消固定 Dock 圖示並刪除 `/Applications/Antigravity Pilot.app`。
-3. 清理使用者空間隔離目錄（原版 `/Applications/Antigravity.app` 全程未受任何修改）：
+3. 清理使用者空間隔離目錄（原版 `/Applications/Antigravity.app` 與 `/Applications/Gemini.app` 全程未受任何修改）：
 
 ```bash
 rm -rf "$HOME/Library/Application Support/Antigravity Pilot"
@@ -214,8 +216,10 @@ rm -rf "$HOME/.gemini/config/plugins/antigravity-pilot"
 
 ## 主要功能實現原理
 
-1. **零侵入隔離副本**：原版 `/Applications/Antigravity.app` 啟用了 Hardened Runtime 會屏蔽外部動態函式庫注入，因此 Pilot 保持原版唯讀不動，僅於使用者目錄建立單層隔離 Runtime 副本並合併 Entitlements 後本機重簽署。
-2. **三通道免 TUN 代理**：由 `libantigravity_proxy.dylib`（`__DATA,__interpose` + `198.18.0.0/15` FakeIP 轉 SOCKS5，支援 RFC 1929 帳密驗證與脫敏日誌）、Go/Node 環境變數及主 Chromium `--proxy-server` 參數協同接管全部程序流量，支援跟隨 macOS 系統代理（`SCDynamicStore`）並依 `NO_PROXY` 規則直連區網 CIDR。
+1. **零侵入隔離副本**：原版 `/Applications/Antigravity.app` 與 `/Applications/Gemini.app` 啟用了 Hardened Runtime 會屏蔽外部動態函式庫注入，因此 Pilot 保持原版唯讀不動，僅於使用者目錄建立隔離的 `Antigravity-Pilot.app` / `Gemini-Pilot.app` 副本（Gemini 副本自動剝離受限 Apple 簽章 Entitlements 與 `embedded.provisionprofile`，並由內而外重簽 `Helpers/`、`XPCServices/`、`PlugIns/`）。
+2. **多通道免 TUN、免 Root 代理**：
+   - **Antigravity**：由 `libantigravity_proxy.dylib`（`__DATA,__interpose` + `198.18.0.0/15` FakeIP 轉 SOCKS5，支援 RFC 1929 帳密驗證與脫敏日誌）、Go/Node 環境變數及主 Chromium `--proxy-server` 參數協同接管全部程序流量。
+   - **Gemini**：由 `libantigravity_proxy.dylib` 在建構函式中透過 macOS 14+ `Network.framework`（`nw_privacy_context_add_proxy(NW_DEFAULT_PRIVACY_CONTEXT, ...)`）向整個程序註冊 SOCKS5 代理（涵蓋 Swift `NWConnection` / `NSURLSession` 並原樣轉發真實網域，無需 Root、不佔 443 連接埠），配合 `HTTPS_PROXY`（涵蓋內嵌 C++ gRPC）與 POSIX `connect()` hook 協同兜底，並依 `NO_PROXY` 規則直連區網 CIDR。
 3. **0.1 秒熱更新與單圖示**：`AntigravityProxyLauncher` 讀取外置 `proxy.env`（含驗證憑據時自動設為 `0600` 權限）後原地 `execv()` 拉起主程式；改連接埠或切換代理方案只重寫設定免重簽署，並記錄來源二進位 SHA-256 防止局部重簽後誤判重建。
 4. **原生即時監控**：自動探索本機 `~/.gemini/antigravity/daemon/hub_*.json`，透過停用代理的迴環 Connect-RPC 讀取上下文佔用、效能指標、多模型軌跡與模型共享配額池。
 5. **增量用量與帳單**：依 `size + mtime` 增量唯讀掃描 Desktop + `agy` CLI + Gemini CLI 工作階段日誌並快取至 `usage_cache.json`（v5，含 24h 節律與 `tool_calls`），結合自動同步的 `pricing-catalog.json`（支援 `custom_pricing.json` 覆寫）精確核算 API 費用、快取實省與 `>200K` 階梯溢價。
@@ -244,9 +248,9 @@ npm --prefix src/McpAppWeb run typecheck && ./build.sh --build-web --dmg
 ```
 
 - **建置參數**：`--native` 僅編本機架構；`--clean` 清除 `build/.cache` 冷重建；`--notes-file <path>` 傳入發佈說明。
-- **環境變數**：支援覆寫 `APP_VERSION`（`0.2.4`）、`MIN_MACOS`（`13.0`）、`ARCHS`（`"arm64 x86_64"`）與 `GITHUB_REPO`。
+- **環境變數**：支援覆寫 `APP_VERSION`（`0.3.0`）、`MIN_MACOS`（`13.0`）、`ARCHS`（`"arm64 x86_64"`）與 `GITHUB_REPO`。
 
-主要產物：`build/Antigravity Pilot.app`、`build/Antigravity-Pilot-v0.2.4-macOS13-universal.dmg`、`build/latest.json`、`build/antigravity-pilot-mcp`、`build/libantigravity_proxy.dylib`、`build/AntigravityProxyLauncher`、`build/test_client`。
+主要產物：`build/Antigravity Pilot.app`、`build/Antigravity-Pilot-v0.3.0-macOS13-universal.dmg`、`build/latest.json`、`build/antigravity-pilot-mcp`、`build/libantigravity_proxy.dylib`、`build/AntigravityProxyLauncher`、`build/test_client`。
 
 ### 自動化校驗與本機抓包測試
 
@@ -273,7 +277,7 @@ AG_PROXY=socks5://127.0.0.1:18081 AG_PROXY_LOG=1 \
 - **診斷鏈提示「非 SOCKS5 連接埠」或「外網未通」**：前者說明填入的是純 HTTP 連接埠，請改用 Clash Mixed Port（如 `7890` / `7897`）或獨立 SOCKS5 連接埠；後者表示連接埠可達但代理節點未能存取 `www.google.com/generate_204`，請檢查代理節點與規則。
 - **切換圖示後 Dock 圖示未立即更新**：完全結束 Antigravity 後執行 `killall Dock`。
 - **啟動後顯示空白 Electron 頁面（`To run a local app...`）**：結束後在「進階設定」點擊 **強制完整重建副本** 重新同步 `ElectronAsarIntegrity`。
-- **原版與代理版無法同時開啟**：兩者共用同一個使用者資料目錄與單一執行個體鎖，請在頂部衝突列點擊 **優雅結束並啟動** 自動切換。
+- **原版與代理版無法同時開啟**：兩者共用同一個使用者資料目錄與單一執行個體鎖，直接點擊「代理概覽」主按鈕（**結束並熱重啟** / **結束並重建**）即可自動優雅切換。
 
 ---
 
@@ -290,6 +294,7 @@ AG_PROXY=socks5://127.0.0.1:18081 AG_PROXY_LOG=1 \
 
 - [OkamiFeng/mac-antigravity-proxy-dylib](https://github.com/OkamiFeng/mac-antigravity-proxy-dylib)：本專案最初基於該專案的早期版本演進與重構而來，感謝原作者在 macOS dylib 代理注入與簽章流程上的開創性工作。
 - [yuaotian/antigravity-proxy](https://github.com/yuaotian/antigravity-proxy)：感謝 Windows 版本的 DLL 注入代理攔截思路啟發（本專案在 macOS 上採用 `DYLD_INSERT_LIBRARIES` 注入 dylib 實作）。
+- [OpsinTech/AntigravityProxyLauncher](https://github.com/OpsinTech/AntigravityProxyLauncher)：感謝在 macOS Gemini.app 代理與重簽署差異分析上的參考啟發。
 
 MIT License。詳見 [LICENSE](LICENSE)。
 

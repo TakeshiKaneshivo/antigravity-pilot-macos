@@ -2,12 +2,15 @@
 
 #include <arpa/inet.h>
 #include <ctype.h>
+#include <dlfcn.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <limits.h>
 #include <netdb.h>
 #include <netinet/in.h>
 #include <pthread.h>
 #include <stdarg.h>
+#include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -45,6 +48,13 @@ static pthread_mutex_t owned_ai_lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_mutex_t serv_lock = PTHREAD_MUTEX_INITIALIZER;
 static int log_enabled;
 static int timeout_ms = 15000;
+enum ag_dns_mode {
+  AG_DNS_MODE_FAKEIP = 0,
+  AG_DNS_MODE_NW_PROXY = 1,
+  AG_DNS_MODE_SNI_LOOPBACK = 2
+};
+static int dns_mode = AG_DNS_MODE_FAKEIP;
+static int nw_proxy_enabled = 0;
 static char proxy_host[MAX_HOST + 1] = "127.0.0.1";
 static int proxy_port = 7890;
 static int proxy_has_auth = 0;
@@ -578,7 +588,25 @@ static void load_config_impl(void) {
     }
   }
 
-  log_msg("loaded proxy %s:%d auth=%s (cidr=%zu domains=%zu v6=%zu)", proxy_host, proxy_port, proxy_has_auth ? "true" : "false", cidr_rule_count, bypass_domain_count, bypass_ip_v6_count);
+  const char *mode_env = getenv("AG_PROXY_DNS_MODE");
+  if (mode_env && !strcasecmp(mode_env, "nw_proxy")) {
+    dns_mode = AG_DNS_MODE_NW_PROXY;
+  } else if (mode_env && !strcasecmp(mode_env, "sni_loopback")) {
+    dns_mode = AG_DNS_MODE_SNI_LOOPBACK;
+  } else {
+    dns_mode = AG_DNS_MODE_FAKEIP;
+  }
+
+  const char *nw_env = getenv("AG_NW_PROXY");
+  if (nw_env && nw_env[0]) {
+    nw_proxy_enabled = (!strcmp(nw_env, "1") || !strcasecmp(nw_env, "true"));
+  } else {
+    nw_proxy_enabled = (dns_mode == AG_DNS_MODE_NW_PROXY);
+  }
+
+  log_msg("loaded proxy %s:%d auth=%s dns_mode=%d nw_proxy=%d (cidr=%zu domains=%zu v6=%zu)",
+          proxy_host, proxy_port, proxy_has_auth ? "true" : "false",
+          dns_mode, nw_proxy_enabled, cidr_rule_count, bypass_domain_count, bypass_ip_v6_count);
 }
 
 static void load_config(void) {
@@ -1225,7 +1253,176 @@ static int ag_getaddrinfo(const char *node, const char *service, const struct ad
     return rc;
   }
 
+  if (dns_mode == AG_DNS_MODE_NW_PROXY) {
+    in_getaddrinfo_bypass = 1;
+    int rc = getaddrinfo(node, service, hints, res);
+    in_getaddrinfo_bypass = 0;
+    return rc;
+  }
+
+  if (dns_mode == AG_DNS_MODE_SNI_LOOPBACK) {
+    if (hints && hints->ai_family == AF_INET6) {
+      in_getaddrinfo_bypass = 1;
+      int rc = getaddrinfo(node, service, hints, res);
+      in_getaddrinfo_bypass = 0;
+      return rc;
+    }
+    int rc = make_addrinfo_v4(node, htonl(0x7F000001u), parse_service_port(service), hints, res);
+    if (rc == 0) {
+      log_msg("dns sni-loopback %s -> 127.0.0.1", node);
+    }
+    return rc;
+  }
+
   return make_fake_addrinfo(node, service, hints, res);
+}
+
+static void normalize_dyld_insert_path_for_children(void) {
+  Dl_info info;
+  if (dladdr((const void *)&normalize_dyld_insert_path_for_children, &info) == 0 || !info.dli_fname) {
+    return;
+  }
+  char resolved[PATH_MAX];
+  const char *abs_path = realpath(info.dli_fname, resolved) ? resolved : info.dli_fname;
+  if (!abs_path || abs_path[0] != '/') {
+    return;
+  }
+
+  const char *current = getenv("DYLD_INSERT_LIBRARIES");
+  if (!current || !current[0]) {
+    setenv("DYLD_INSERT_LIBRARIES", abs_path, 1);
+    return;
+  }
+  if (strcmp(current, abs_path) == 0) {
+    return;
+  }
+
+  const char *self_slash = strrchr(abs_path, '/');
+  const char *self_name = self_slash ? self_slash + 1 : abs_path;
+
+  char *copy = strdup(current);
+  if (!copy) {
+    return;
+  }
+
+  size_t cap = strlen(current) + strlen(abs_path) + 8;
+  char *rebuilt = calloc(1, cap);
+  if (!rebuilt) {
+    free(copy);
+    return;
+  }
+
+  int found_self = 0;
+  char *saveptr = NULL;
+  for (char *item = strtok_r(copy, ":", &saveptr); item != NULL; item = strtok_r(NULL, ":", &saveptr)) {
+    if (!item[0]) {
+      continue;
+    }
+    const char *item_slash = strrchr(item, '/');
+    const char *item_name = item_slash ? item_slash + 1 : item;
+    if (strcmp(item, abs_path) == 0 || strcmp(item_name, self_name) == 0) {
+      if (!found_self) {
+        if (rebuilt[0]) {
+          strlcat(rebuilt, ":", cap);
+        }
+        strlcat(rebuilt, abs_path, cap);
+        found_self = 1;
+      }
+    } else {
+      if (rebuilt[0]) {
+        strlcat(rebuilt, ":", cap);
+      }
+      strlcat(rebuilt, item, cap);
+    }
+  }
+  if (!found_self) {
+    if (rebuilt[0]) {
+      strlcat(rebuilt, ":", cap);
+    }
+    strlcat(rebuilt, abs_path, cap);
+  }
+  setenv("DYLD_INSERT_LIBRARIES", rebuilt, 1);
+  free(rebuilt);
+  free(copy);
+}
+
+static void configure_network_framework_proxy(void) {
+  if (!nw_proxy_enabled) {
+    return;
+  }
+  void *nw = dlopen("/System/Library/Frameworks/Network.framework/Network", RTLD_LAZY | RTLD_LOCAL);
+  if (!nw) {
+    log_msg("nw_proxy: Network.framework unavailable");
+    return;
+  }
+
+  typedef void *(*fn_endpoint_create_host)(const char *, const char *);
+  typedef void *(*fn_proxy_create_socksv5)(void *);
+  typedef void (*fn_proxy_set_user_pass)(void *, const char *, const char *);
+  typedef void (*fn_proxy_set_failover)(void *, bool);
+  typedef void (*fn_proxy_add_excluded)(void *, const char *);
+  typedef void (*fn_privacy_add_proxy)(void *, void *);
+  typedef void (*fn_nw_release)(void *);
+
+  void *const *default_ctx_sym = (void *const *)dlsym(nw, "_nw_privacy_context_default_context");
+  fn_endpoint_create_host p_endpoint_create_host = (fn_endpoint_create_host)dlsym(nw, "nw_endpoint_create_host");
+  fn_proxy_create_socksv5 p_proxy_create_socksv5 = (fn_proxy_create_socksv5)dlsym(nw, "nw_proxy_config_create_socksv5");
+  fn_proxy_set_user_pass p_proxy_set_user_pass = (fn_proxy_set_user_pass)dlsym(nw, "nw_proxy_config_set_username_and_password");
+  fn_proxy_set_failover p_proxy_set_failover = (fn_proxy_set_failover)dlsym(nw, "nw_proxy_config_set_failover_allowed");
+  fn_proxy_add_excluded p_proxy_add_excluded = (fn_proxy_add_excluded)dlsym(nw, "nw_proxy_config_add_excluded_domain");
+  fn_privacy_add_proxy p_privacy_add_proxy = (fn_privacy_add_proxy)dlsym(nw, "nw_privacy_context_add_proxy");
+  fn_nw_release p_nw_release = (fn_nw_release)dlsym(nw, "nw_release");
+
+  if (!default_ctx_sym || !*default_ctx_sym || !p_endpoint_create_host ||
+      !p_proxy_create_socksv5 || !p_privacy_add_proxy) {
+    log_msg("nw_proxy: macOS 14+ NW proxy symbols unavailable");
+    return;
+  }
+
+  char port_str[16];
+  snprintf(port_str, sizeof(port_str), "%d", proxy_port);
+  void *endpoint = p_endpoint_create_host(proxy_host, port_str);
+  if (!endpoint) {
+    log_msg("nw_proxy: failed to create endpoint %s:%s", proxy_host, port_str);
+    return;
+  }
+
+  void *proxy_cfg = p_proxy_create_socksv5(endpoint);
+  if (p_nw_release) {
+    p_nw_release(endpoint);
+  }
+  if (!proxy_cfg) {
+    log_msg("nw_proxy: failed to create socksv5 config");
+    return;
+  }
+
+  if (proxy_has_auth && p_proxy_set_user_pass) {
+    p_proxy_set_user_pass(proxy_cfg, proxy_user, proxy_pass);
+  }
+  if (p_proxy_set_failover) {
+    p_proxy_set_failover(proxy_cfg, false);
+  }
+  if (p_proxy_add_excluded) {
+    p_proxy_add_excluded(proxy_cfg, "localhost");
+    p_proxy_add_excluded(proxy_cfg, "local");
+    for (size_t i = 0; i < bypass_domain_count; i++) {
+      if (bypass_domains[i][0]) {
+        p_proxy_add_excluded(proxy_cfg, bypass_domains[i]);
+      }
+    }
+  }
+
+  p_privacy_add_proxy(*default_ctx_sym, proxy_cfg);
+  if (p_nw_release) {
+    p_nw_release(proxy_cfg);
+  }
+  log_msg("nw_proxy: installed process-wide Network.framework SOCKS5 proxy %s:%d", proxy_host, proxy_port);
+}
+
+__attribute__((constructor)) static void ag_proxy_ctor(void) {
+  normalize_dyld_insert_path_for_children();
+  load_config();
+  configure_network_framework_proxy();
 }
 
 static void ag_freeaddrinfo(struct addrinfo *res) {

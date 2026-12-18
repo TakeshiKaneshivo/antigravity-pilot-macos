@@ -2,17 +2,38 @@ import Foundation
 
 struct AppSupport {
     let sourceApp: URL
+    let geminiSourceApp: URL
     private let customRoot: URL?
     private let customPluginsRoot: URL?
 
     init(
         sourceApp: URL = URL(fileURLWithPath: "/Applications/Antigravity.app"),
+        geminiSourceApp: URL = URL(fileURLWithPath: "/Applications/Gemini.app"),
         rootOverride: URL? = nil,
         pluginsRoot: URL? = nil
     ) {
         self.sourceApp = sourceApp
+        self.geminiSourceApp = geminiSourceApp
         self.customRoot = rootOverride
         self.customPluginsRoot = pluginsRoot
+    }
+
+    func sourceApp(for target: ProxyTargetApp) -> URL {
+        switch target {
+        case .antigravity: return sourceApp
+        case .gemini: return geminiSourceApp
+        }
+    }
+
+    func runtimeApp(for target: ProxyTargetApp) -> URL {
+        runtimeRoot.appendingPathComponent(target.runtimeBundleName, isDirectory: true)
+    }
+
+    func entitlementsURL(for target: ProxyTargetApp) -> URL {
+        switch target {
+        case .antigravity: return root.appendingPathComponent("antigravity-pilot.entitlements.plist")
+        case .gemini: return root.appendingPathComponent("gemini-pilot.entitlements.plist")
+        }
     }
 
     var root: URL {

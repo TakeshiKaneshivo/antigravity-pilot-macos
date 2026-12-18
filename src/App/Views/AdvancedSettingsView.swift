@@ -1362,7 +1362,7 @@ struct AdvancedSettingsView: View {
 
     private var needsRebuildForSigning: Bool {
         isPersistentSigningActive
-            && FileManager.default.fileExists(atPath: appModel.support.runtimeApp.path)
+            && FileManager.default.fileExists(atPath: appModel.support.runtimeApp(for: appModel.selectedTarget).path)
             && (appModel.runtimeBundleIsAdHoc || appModel.hotUpdateStatus == .signingIdentityChanged)
     }
 

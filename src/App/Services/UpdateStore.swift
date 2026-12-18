@@ -32,7 +32,7 @@ final class UpdateStore: ObservableObject {
 
     var currentVersion: String {
         (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String)?
-            .trimmingCharacters(in: .whitespacesAndNewlines) ?? "0.2.4"
+            .trimmingCharacters(in: .whitespacesAndNewlines) ?? "0.3.0"
     }
 
     func hasActionableUpdate(skippedVersion: String?) -> Bool {

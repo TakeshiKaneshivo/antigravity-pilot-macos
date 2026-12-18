@@ -8,32 +8,46 @@ import UniformTypeIdentifiers
 
 struct RunningInstanceInfo: Identifiable, Equatable {
     enum Kind: String {
-        case original = "原版 Antigravity"
-        case runtime = "Antigravity Pilot"
+        case original = "原版"
+        case runtime = "Pilot"
 
-        func localizedName(_ lang: AppLanguage) -> String {
+        func localizedName(_ lang: AppLanguage, target: ProxyTargetApp = .antigravity) -> String {
             switch self {
-            case .original: return L10n.t("原版 Antigravity", "Original Antigravity", lang)
-            case .runtime: return "Antigravity Pilot"
+            case .original:
+                return L10n.t("原版 \(target.displayName)", "Original \(target.displayName)", lang)
+            case .runtime:
+                return "\(target.displayName) Pilot"
             }
         }
     }
 
     let id: pid_t
     let kind: Kind
+    let target: ProxyTargetApp
     let bundleURL: URL?
     let app: NSRunningApplication
 
+    init(id: pid_t, kind: Kind, target: ProxyTargetApp = .antigravity, bundleURL: URL?, app: NSRunningApplication) {
+        self.id = id
+        self.kind = kind
+        self.target = target
+        self.bundleURL = bundleURL
+        self.app = app
+    }
+
     static func == (lhs: RunningInstanceInfo, rhs: RunningInstanceInfo) -> Bool {
-        lhs.id == rhs.id && lhs.kind == rhs.kind
+        lhs.id == rhs.id && lhs.kind == rhs.kind && lhs.target == rhs.target
     }
 }
 
 enum RunningInstanceManager {
-    static func detectRunningInstances(support: AppSupport = AppSupport()) -> [RunningInstanceInfo] {
-        let runtimePath = support.runtimeApp.standardizedFileURL.path
-        let legacyRuntimePath = support.legacyRuntimeApp.standardizedFileURL.path
-        let sourcePath = support.sourceApp.standardizedFileURL.path
+    static func detectRunningInstances(
+        for target: ProxyTargetApp = .antigravity,
+        support: AppSupport = AppSupport()
+    ) -> [RunningInstanceInfo] {
+        let runtimePath = support.runtimeApp(for: target).standardizedFileURL.path
+        let legacyRuntimePath = (target == .antigravity) ? support.legacyRuntimeApp.standardizedFileURL.path : ""
+        let sourcePath = support.sourceApp(for: target).standardizedFileURL.path
         var results: [RunningInstanceInfo] = []
 
         for app in NSWorkspace.shared.runningApplications {
@@ -41,20 +55,30 @@ enum RunningInstanceManager {
             let bundleId = app.bundleIdentifier ?? ""
             let bundlePath = app.bundleURL?.standardizedFileURL.path ?? ""
 
-            if bundleId == "com.google.antigravity.pilot.runtime" ||
-                bundleId == "com.google.antigravity.proxy.runtime" ||
-                bundlePath == runtimePath ||
-                bundlePath == legacyRuntimePath {
+            let isRuntime: Bool
+            if target == .antigravity {
+                isRuntime = bundleId == target.runtimeBundleIdentifier
+                    || bundleId == "com.google.antigravity.proxy.runtime"
+                    || bundlePath == runtimePath
+                    || (!legacyRuntimePath.isEmpty && bundlePath == legacyRuntimePath)
+            } else {
+                isRuntime = bundleId == target.runtimeBundleIdentifier
+                    || bundlePath == runtimePath
+            }
+
+            if isRuntime {
                 results.append(RunningInstanceInfo(
                     id: app.processIdentifier,
                     kind: .runtime,
+                    target: target,
                     bundleURL: app.bundleURL,
                     app: app
                 ))
-            } else if bundleId == "com.google.antigravity" || bundlePath == sourcePath {
+            } else if bundleId == target.sourceBundleIdentifier || bundlePath == sourcePath {
                 results.append(RunningInstanceInfo(
                     id: app.processIdentifier,
                     kind: .original,
+                    target: target,
                     bundleURL: app.bundleURL,
                     app: app
                 ))
@@ -155,6 +179,8 @@ struct BuilderResources {
     let launcher: URL
     let iconPNG: URL
     let iconICNS: URL?
+    let geminiIconPNG: URL?
+    let geminiIconICNS: URL?
 }
 
 struct RuntimeIcon {
@@ -173,9 +199,37 @@ enum RuntimeIconComposer {
         return img.cgImage(forProposedRect: &proposed, context: nil, hints: nil)
     }
 
+    static func resolveSourceIconURL(sourceApp: URL) -> URL? {
+        let fm = FileManager.default
+        let resourcesDir = sourceApp.appendingPathComponent("Contents/Resources", isDirectory: true)
+        let infoPlist = sourceApp.appendingPathComponent("Contents/Info.plist")
+        if let data = try? Data(contentsOf: infoPlist),
+           let plist = try? PropertyListSerialization.propertyList(from: data, options: [], format: nil) as? [String: Any],
+           let iconFile = (plist["CFBundleIconFile"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !iconFile.isEmpty {
+            let direct = resourcesDir.appendingPathComponent(iconFile)
+            if fm.fileExists(atPath: direct.path) {
+                return direct
+            }
+            if !iconFile.lowercased().hasSuffix(".icns") {
+                let withExt = resourcesDir.appendingPathComponent("\(iconFile).icns")
+                if fm.fileExists(atPath: withExt.path) {
+                    return withExt
+                }
+            }
+        }
+        for candidate in ["icon.icns", "AppIcon.icns"] {
+            let url = resourcesDir.appendingPathComponent(candidate)
+            if fm.fileExists(atPath: url.path) {
+                return url
+            }
+        }
+        return nil
+    }
+
     static func loadOriginalSourceCGImage(sourceApp: URL) -> CGImage? {
-        let icnsURL = sourceApp.appendingPathComponent("Contents/Resources/icon.icns")
-        if let cg = loadLargestCGImage(from: icnsURL) {
+        if let icnsURL = resolveSourceIconURL(sourceApp: sourceApp),
+           let cg = loadLargestCGImage(from: icnsURL) {
             return cg
         }
         guard FileManager.default.fileExists(atPath: sourceApp.path) else { return nil }
@@ -390,7 +444,7 @@ enum HotUpdateCheckResult: Equatable, Sendable {
         }
     }
 
-    func detailReason(_ lang: AppLanguage) -> String {
+    func detailReason(_ lang: AppLanguage, target: ProxyTargetApp = .antigravity) -> String {
         switch self {
         case .hotUpdateReady:
             return L10n.t(
@@ -402,10 +456,10 @@ enum HotUpdateCheckResult: Equatable, Sendable {
             )
         case .missingSourceApp:
             return L10n.t(
-                zhHans: "未检测到原版 /Applications/Antigravity.app，请先安装原版应用。",
-                zhHant: "未偵測到原版 /Applications/Antigravity.app，請先安裝原版應用。",
-                en: "Original /Applications/Antigravity.app was not found. Install it first.",
-                ru: "Оригинальный /Applications/Antigravity.app не найден. Сначала установите его.",
+                zhHans: "未检测到原版 \(target.sourceAppPath)，请先安装原版应用。",
+                zhHant: "未偵測到原版 \(target.sourceAppPath)，請先安裝原版應用。",
+                en: "Original \(target.sourceAppPath) was not found. Install it first.",
+                ru: "Оригинальное приложение \(target.sourceAppPath) не найдено. Сначала установите его.",
                 lang
             )
         case .runtimeNotBuilt:
@@ -442,10 +496,10 @@ enum HotUpdateCheckResult: Equatable, Sendable {
             )
         case .sourceVersionChanged:
             return L10n.t(
-                zhHans: "检测到 /Applications/Antigravity.app 版本或构建号已变化，需重建代理副本以同步原版更新。",
-                zhHant: "偵測到 /Applications/Antigravity.app 版本或建置號已變更，需重建代理副本以同步原版更新。",
-                en: "Source /Applications/Antigravity.app version or build changed. Rebuild the runtime copy to stay in sync.",
-                ru: "Версия или сборка /Applications/Antigravity.app изменились — пересоберите копию.",
+                zhHans: "检测到 \(target.sourceAppPath) 版本或构建号已变化，需重建代理副本以同步原版更新。",
+                zhHant: "偵測到 \(target.sourceAppPath) 版本或建置號已變更，需重建代理副本以同步原版更新。",
+                en: "Source \(target.sourceAppPath) version or build changed. Rebuild the runtime copy to stay in sync.",
+                ru: "Версия или сборка \(target.sourceAppPath) изменились — пересоберите копию.",
                 lang
             )
         case .iconStyleChanged:
@@ -502,19 +556,81 @@ extension ProxyConfig {
 
 final class RuntimeBuilder {
     private let config: ProxyConfig
+    private let target: ProxyTargetApp
     private let support: AppSupport
     private let progress: (String) -> Void
     private let fileManager = FileManager.default
 
-    init(config: ProxyConfig, support: AppSupport, progress: @escaping (String) -> Void) {
+    init(
+        config: ProxyConfig,
+        target: ProxyTargetApp = .antigravity,
+        support: AppSupport,
+        progress: @escaping (String) -> Void
+    ) {
         self.config = config
+        self.target = target
         self.support = support
         self.progress = progress
     }
 
-    static func evaluateHotUpdate(config: ProxyConfig, support: AppSupport = AppSupport()) -> HotUpdateCheckResult {
-        let runtime = support.runtimeApp
-        let source = support.sourceApp
+    private static let bundledSHALock = NSLock()
+    private static var bundledSHACache: [String: String] = [:]
+
+    private static func cachedBundledSHA256(_ url: URL) -> String? {
+        let key = url.path
+        bundledSHALock.lock()
+        if let hit = bundledSHACache[key] {
+            bundledSHALock.unlock()
+            return hit
+        }
+        bundledSHALock.unlock()
+        guard let digest = sha256File(url) else { return nil }
+        bundledSHALock.lock()
+        bundledSHACache[key] = digest
+        bundledSHALock.unlock()
+        return digest
+    }
+
+    @discardableResult
+    static func removeRuntimeCopy(
+        for target: ProxyTargetApp,
+        support: AppSupport = AppSupport(),
+        moveToTrash: Bool = true
+    ) throws -> Bool {
+        let fm = FileManager.default
+        let runtimeRoot = support.runtimeRoot.standardizedFileURL
+        let runtimeURL = support.runtimeApp(for: target).standardizedFileURL
+        guard runtimeURL.path.hasPrefix(runtimeRoot.path + "/"),
+              runtimeURL.lastPathComponent == target.runtimeBundleName else {
+            throw BuilderError.commandFailed("Refused to remove unexpected runtime path: \(runtimeURL.path)")
+        }
+        guard fm.fileExists(atPath: runtimeURL.path) else {
+            return false
+        }
+        if moveToTrash {
+            do {
+                try fm.trashItem(at: runtimeURL, resultingItemURL: nil)
+                return true
+            } catch {
+                try fm.removeItem(at: runtimeURL)
+                return true
+            }
+        } else {
+            try fm.removeItem(at: runtimeURL)
+            return true
+        }
+    }
+
+    static func evaluateHotUpdate(
+        config: ProxyConfig,
+        target: ProxyTargetApp = .antigravity,
+        support: AppSupport = AppSupport(),
+        resolvedIdentity: ResolvedSigningIdentity? = nil,
+        hasPreResolvedIdentity: Bool = false,
+        skipSignatureVerify: Bool = false
+    ) -> HotUpdateCheckResult {
+        let runtime = support.runtimeApp(for: target)
+        let source = support.sourceApp(for: target)
         let fm = FileManager.default
 
         guard fm.fileExists(atPath: source.path) else {
@@ -540,8 +656,8 @@ final class RuntimeBuilder {
 
         let sourcePlist = source.appendingPathComponent("Contents/Info.plist")
         let runtimeProxyEnv = runtime.appendingPathComponent("Contents/Resources/proxy.env")
-        let currentLauncherSHA = sha256File(builderLauncher)
-        let currentDylibSHA = sha256File(builderDylib)
+        let currentLauncherSHA = cachedBundledSHA256(builderLauncher)
+        let currentDylibSHA = cachedBundledSHA256(builderDylib)
         let recordedLauncherSHA = readEnvValue(key: "AG_LAUNCHER_SOURCE_SHA256", from: runtimeProxyEnv)
         let recordedDylibSHA = readEnvValue(key: "AG_DYLIB_SOURCE_SHA256", from: runtimeProxyEnv)
 
@@ -555,9 +671,19 @@ final class RuntimeBuilder {
             return .proxyBinaryUpdated
         }
 
-        let runtimeAppUpdateYML = runtime.appendingPathComponent("Contents/Resources/app-update.yml")
-        if fm.fileExists(atPath: runtimeAppUpdateYML.path) {
-            return .legacyUpdaterPresent
+        if target == .gemini {
+            let recordedTarget = readEnvValue(key: "AG_TARGET_APP", from: runtimeProxyEnv)
+            let recordedDNSMode = readEnvValue(key: "AG_PROXY_DNS_MODE", from: runtimeProxyEnv)
+            if recordedTarget != target.rawValue || recordedDNSMode != target.defaultDNSModeEnvValue {
+                return .proxyBinaryUpdated
+            }
+        }
+
+        if target.isElectronApp {
+            let runtimeAppUpdateYML = runtime.appendingPathComponent("Contents/Resources/app-update.yml")
+            if fm.fileExists(atPath: runtimeAppUpdateYML.path) {
+                return .legacyUpdaterPresent
+            }
         }
 
         let sourceVersion = readBundleShortVersion(at: sourcePlist)
@@ -572,69 +698,88 @@ final class RuntimeBuilder {
             return .sourceVersionChanged
         }
 
+        let desiredIconStyle = config.iconStyle(for: target)
         let recordedIconStyle = readEnvValue(key: "AG_ICON_STYLE", from: runtimeProxyEnv)
             .flatMap(RuntimeIconStyle.init(rawValue:))
-        let runtimeStyle: RuntimeIconStyle = recordedIconStyle ?? (isRuntimeUsingOriginalIcon(app: runtime) ? .original : .pilotCat)
+        let runtimeStyle: RuntimeIconStyle = recordedIconStyle ?? (isRuntimeUsingOriginalIcon(app: runtime, target: target) ? .original : .pilotCat)
 
-        if runtimeStyle != config.runtimeIconStyle {
-            if recordedIconStyle == nil && runtimeStyle != .original && config.runtimeIconStyle != .original {
+        if runtimeStyle != desiredIconStyle {
+            if recordedIconStyle == nil && runtimeStyle != .original && desiredIconStyle != .original {
                 return .pilotIconUpdated
             }
             return .iconStyleChanged
         }
 
-        if config.runtimeIconStyle != .original {
-            let builderIconPNG = builderBase.appendingPathComponent("icon.png")
+        if desiredIconStyle != .original {
+            let iconSourceFileName: String = (target == .gemini && desiredIconStyle == .pilotCat)
+                ? "gemini-pilot-icon.png"
+                : "icon.png"
+            let builderIconPNG = builderBase.appendingPathComponent(iconSourceFileName)
+            let fallbackIconPNG = builderBase.appendingPathComponent("icon.png")
+            let effectiveBuilderIconPNG = fm.fileExists(atPath: builderIconPNG.path) ? builderIconPNG : fallbackIconPNG
             if let recordedIconSHA = readEnvValue(key: "AG_ICON_SOURCE_SHA256", from: runtimeProxyEnv) {
-                if let currentIconSHA = sha256File(builderIconPNG), recordedIconSHA != currentIconSHA {
+                if let currentIconSHA = cachedBundledSHA256(effectiveBuilderIconPNG), recordedIconSHA != currentIconSHA {
                     return .pilotIconUpdated
                 }
             } else {
-                if config.runtimeIconStyle == .originalWithBadge {
+                if desiredIconStyle == .originalWithBadge {
                     return .pilotIconUpdated
                 }
-                let builderIconICNS = builderBase.appendingPathComponent("antigravity-pilot.icns")
-                let runtimeIconICNS = runtime.appendingPathComponent("Contents/Resources/antigravity-pilot.icns")
+                let icnsName = target.runtimeIconFileName
+                let builderIconICNS = builderBase.appendingPathComponent(icnsName)
+                let runtimeIconICNS = runtime.appendingPathComponent("Contents/Resources/\(icnsName)")
                 if fm.fileExists(atPath: builderIconICNS.path),
-                   sha256File(builderIconICNS) != sha256File(runtimeIconICNS) {
+                   cachedBundledSHA256(builderIconICNS) != sha256File(runtimeIconICNS) {
                     return .pilotIconUpdated
                 }
             }
         }
 
-        if config.signingMode == .localSelfSigned,
-           let resolvedIdentity = SigningIdentityManager(support: support).resolveReadyIdentity() {
-            let recordedSigningSHA = readEnvValue(key: "AG_SIGNING_IDENTITY_SHA1", from: runtimeProxyEnv)
-            if let recordedSigningSHA {
-                if recordedSigningSHA.caseInsensitiveCompare(resolvedIdentity.sha1) != .orderedSame {
+        if config.signingMode == .localSelfSigned {
+            let effectiveIdentity = hasPreResolvedIdentity
+                ? resolvedIdentity
+                : SigningIdentityManager(support: support).resolveReadyIdentity()
+            if let effectiveIdentity {
+                let recordedSigningSHA = readEnvValue(key: "AG_SIGNING_IDENTITY_SHA1", from: runtimeProxyEnv)
+                if let recordedSigningSHA {
+                    if recordedSigningSHA.caseInsensitiveCompare(effectiveIdentity.sha1) != .orderedSame {
+                        return .signingIdentityChanged
+                    }
+                } else if !skipSignatureVerify && SigningIdentityManager.isBundleAdHoc(runtime) {
                     return .signingIdentityChanged
                 }
-            } else if SigningIdentityManager.isBundleAdHoc(runtime) {
-                return .signingIdentityChanged
             }
         }
 
+        if skipSignatureVerify {
+            return .hotUpdateReady
+        }
         return verifySignatureQuick(app: runtime) ? .hotUpdateReady : .signatureInvalid
     }
 
-    static func canFastHotUpdate(config: ProxyConfig, support: AppSupport = AppSupport()) -> Bool {
-        evaluateHotUpdate(config: config, support: support).canHotUpdate
+    static func canFastHotUpdate(
+        config: ProxyConfig,
+        target: ProxyTargetApp = .antigravity,
+        support: AppSupport = AppSupport()
+    ) -> Bool {
+        evaluateHotUpdate(config: config, target: target, support: support).canHotUpdate
     }
 
     func applyAndLaunch(forceRebuild: Bool = false) throws -> BuildApplyOutcome {
-        guard fileManager.fileExists(atPath: support.sourceApp.path) else {
-            throw BuilderError.missingSourceApp(support.sourceApp.path)
+        let sourceAppURL = support.sourceApp(for: target)
+        guard fileManager.fileExists(atPath: sourceAppURL.path) else {
+            throw BuilderError.missingSourceApp(sourceAppURL.path)
         }
 
         try support.ensureRoot()
-        let sourcePlist = support.sourceApp.appendingPathComponent("Contents/Info.plist")
+        let sourcePlist = sourceAppURL.appendingPathComponent("Contents/Info.plist")
         let sourceVersion = Self.readBundleShortVersion(at: sourcePlist)
         let sourceBuild = Self.readBundleVersion(at: sourcePlist)
 
         progress(L10n.t("写入外置代理配置...", "Writing external proxy config...", config.appLanguage))
         try Self.writeProxyEnv(config: config, to: support.externalProxyEnvURL, sourceVersion: nil, sourceBuild: nil)
 
-        if !forceRebuild && Self.canFastHotUpdate(config: config, support: support) {
+        if !forceRebuild && Self.canFastHotUpdate(config: config, target: target, support: support) {
             progress(L10n.t("极速热更新配置（免重建）...", "Fast hot-updating config...", config.appLanguage))
             try launchRuntimeApp()
             return .fastHotUpdated
@@ -647,13 +792,15 @@ final class RuntimeBuilder {
 
     private func rebuildRuntime(sourceVersion: String, sourceBuild: String) throws {
         let resources = try builderResources()
-        let app = support.runtimeApp
+        let sourceAppURL = support.sourceApp(for: target)
+        let app = support.runtimeApp(for: target)
+        let stagingPrefix = target == .gemini ? ".Gemini-Pilot" : ".Antigravity-Pilot"
         let stagingApp = support.runtimeRoot.appendingPathComponent(
-            ".Antigravity-Pilot-staging-\(UUID().uuidString).app",
+            "\(stagingPrefix)-staging-\(UUID().uuidString).app",
             isDirectory: true
         )
         let backupApp = support.runtimeRoot.appendingPathComponent(
-            ".Antigravity-Pilot-backup-\(UUID().uuidString).app",
+            "\(stagingPrefix)-backup-\(UUID().uuidString).app",
             isDirectory: true
         )
         let contents = stagingApp.appendingPathComponent("Contents", isDirectory: true)
@@ -664,12 +811,13 @@ final class RuntimeBuilder {
         let hadExistingRuntime = fileManager.fileExists(atPath: app.path)
         let previousIconFingerprint = hadExistingRuntime ? iconFingerprint(for: app) : nil
         let lang = config.appLanguage
+        let desiredIconStyle = config.iconStyle(for: target)
 
         try fileManager.createDirectory(at: support.runtimeRoot, withIntermediateDirectories: true)
         defer { try? fileManager.removeItem(at: stagingApp) }
 
-        progress(L10n.t("复制原版 Antigravity...", "Copying original Antigravity...", lang))
-        try run("/usr/bin/ditto", [support.sourceApp.path, stagingApp.path])
+        progress(L10n.t("复制原版 \(target.displayName)...", "Copying original \(target.displayName)...", lang))
+        try run("/usr/bin/ditto", [sourceAppURL.path, stagingApp.path])
 
         progress(L10n.t("写入代理组件...", "Installing proxy components...", lang))
         try fileManager.createDirectory(at: macOS, withIntermediateDirectories: true)
@@ -678,7 +826,15 @@ final class RuntimeBuilder {
         try fileManager.copyItem(at: resources.launcher, to: launcherDest)
         try? fileManager.removeItem(at: dylibDest)
         try fileManager.copyItem(at: resources.dylib, to: dylibDest)
-        let iconSourceSHA256 = (config.runtimeIconStyle == .original) ? nil : Self.sha256File(resources.iconPNG)
+
+        let pilotIconPNGForTarget: URL = (target == .gemini ? (resources.geminiIconPNG ?? resources.iconPNG) : resources.iconPNG)
+        let iconSourceSHA256: String? = {
+            switch desiredIconStyle {
+            case .original: return nil
+            case .originalWithBadge: return Self.sha256File(resources.iconPNG)
+            case .pilotCat: return Self.sha256File(pilotIconPNGForTarget)
+            }
+        }()
         let launcherSourceSHA256 = Self.sha256File(resources.launcher)
         let dylibSourceSHA256 = Self.sha256File(resources.dylib)
         let resolvedSigning: ResolvedSigningIdentity? = {
@@ -697,15 +853,17 @@ final class RuntimeBuilder {
             to: appResources.appendingPathComponent("proxy.env"),
             sourceVersion: sourceVersion,
             sourceBuild: sourceBuild,
-            iconStyle: config.runtimeIconStyle,
+            iconStyle: desiredIconStyle,
             iconSourceSHA256: iconSourceSHA256,
             launcherSourceSHA256: launcherSourceSHA256,
             dylibSourceSHA256: dylibSourceSHA256,
-            signingIdentitySHA1: resolvedSigning?.sha1 ?? "adhoc"
+            signingIdentitySHA1: resolvedSigning?.sha1 ?? "adhoc",
+            targetApp: target,
+            sourceAppPath: sourceAppURL.path
         )
         try run("/bin/chmod", ["+x", launcherDest.path])
 
-        switch config.runtimeIconStyle {
+        switch desiredIconStyle {
         case .original:
             progress(L10n.t("修改 bundle 信息（保留原版图标）...", "Updating bundle info (original icon)...", lang))
             try configureRuntimeApp(app: stagingApp, icon: nil)
@@ -717,31 +875,33 @@ final class RuntimeBuilder {
             progress(L10n.t("修改 bundle 信息...", "Updating bundle info...", lang))
             try configureRuntimeApp(app: stagingApp, icon: icon)
 
-            progress(L10n.t("Patch Electron 图标...", "Patching Electron icon...", lang))
-            let asar = appResources.appendingPathComponent("app.asar")
-            if fileManager.fileExists(atPath: asar.path) {
-                let asarHash = try AsarIconPatcher.patch(asarURL: asar, iconURL: resources.iconPNG)
-                try updateAsarIntegrity(infoPlistURL: contents.appendingPathComponent("Info.plist"), asarHash: asarHash)
+            if target.isElectronApp {
+                progress(L10n.t("Patch Electron 图标...", "Patching Electron icon...", lang))
+                let asar = appResources.appendingPathComponent("app.asar")
+                if fileManager.fileExists(atPath: asar.path) {
+                    let asarHash = try AsarIconPatcher.patch(asarURL: asar, iconURL: pilotIconPNGForTarget)
+                    try updateAsarIntegrity(infoPlistURL: contents.appendingPathComponent("Info.plist"), asarHash: asarHash)
+                }
             }
 
         case .originalWithBadge:
             progress(L10n.t("合成代理副本图标...", "Compositing runtime icon...", lang))
             let tempBadgedPNG = fileManager.temporaryDirectory
-                .appendingPathComponent("antigravity-pilot-badged-\(UUID().uuidString).png")
+                .appendingPathComponent("\(target.rawValue)-pilot-badged-\(UUID().uuidString).png")
             defer { try? fileManager.removeItem(at: tempBadgedPNG) }
 
             let effectivePNG: URL
             if let composedCG = RuntimeIconComposer.composeOriginalWithBadgeCGImage(
-                sourceApp: support.sourceApp,
+                sourceApp: sourceAppURL,
                 pilotIconPNG: resources.iconPNG
             ) {
                 try RuntimeIconComposer.writePNG(composedCG, to: tempBadgedPNG)
                 effectivePNG = tempBadgedPNG
             } else {
-                effectivePNG = resources.iconPNG
+                effectivePNG = pilotIconPNGForTarget
             }
 
-            let iconName = "antigravity-pilot.icns"
+            let iconName = target.runtimeIconFileName
             let iconURL = appResources.appendingPathComponent(iconName)
             try? fileManager.removeItem(at: iconURL)
             try generateICNS(from: effectivePNG, to: iconURL)
@@ -750,16 +910,20 @@ final class RuntimeBuilder {
             progress(L10n.t("修改 bundle 信息...", "Updating bundle info...", lang))
             try configureRuntimeApp(app: stagingApp, icon: icon)
 
-            progress(L10n.t("Patch Electron 图标...", "Patching Electron icon...", lang))
-            let asar = appResources.appendingPathComponent("app.asar")
-            if fileManager.fileExists(atPath: asar.path) {
-                let asarHash = try AsarIconPatcher.patch(asarURL: asar, iconURL: effectivePNG)
-                try updateAsarIntegrity(infoPlistURL: contents.appendingPathComponent("Info.plist"), asarHash: asarHash)
+            if target.isElectronApp {
+                progress(L10n.t("Patch Electron 图标...", "Patching Electron icon...", lang))
+                let asar = appResources.appendingPathComponent("app.asar")
+                if fileManager.fileExists(atPath: asar.path) {
+                    let asarHash = try AsarIconPatcher.patch(asarURL: asar, iconURL: effectivePNG)
+                    try updateAsarIntegrity(infoPlistURL: contents.appendingPathComponent("Info.plist"), asarHash: asarHash)
+                }
             }
         }
 
-        // Disable electron-updater / Squirrel inside the runtime copy so it never loops failing updates.
-        try? fileManager.removeItem(at: appResources.appendingPathComponent("app-update.yml"))
+        if target.isElectronApp {
+            // Disable electron-updater / Squirrel inside the runtime copy so it never loops failing updates.
+            try? fileManager.removeItem(at: appResources.appendingPathComponent("app-update.yml"))
+        }
 
         let newIconFingerprint = iconFingerprint(for: stagingApp)
         let iconChanged = hadExistingRuntime && (previousIconFingerprint != newIconFingerprint)
@@ -785,18 +949,20 @@ final class RuntimeBuilder {
         if movedToBackup {
             try? fileManager.removeItem(at: backupApp)
         }
-        try? fileManager.removeItem(at: support.runtimeShipItCacheDirectory)
+        if target.isElectronApp {
+            try? fileManager.removeItem(at: support.runtimeShipItCacheDirectory)
+        }
 
         refreshIconCaches(app: app, restartDock: iconChanged)
     }
 
     private func launchRuntimeApp() throws {
-        progress(L10n.t("启动 Antigravity Pilot...", "Launching Antigravity Pilot...", config.appLanguage))
+        progress(L10n.t("启动 \(target.displayName) Pilot...", "Launching \(target.displayName) Pilot...", config.appLanguage))
         let configuration = NSWorkspace.OpenConfiguration()
         configuration.activates = true
         let sem = DispatchSemaphore(value: 0)
         var launchError: Error?
-        NSWorkspace.shared.openApplication(at: support.runtimeApp, configuration: configuration) { _, error in
+        NSWorkspace.shared.openApplication(at: support.runtimeApp(for: target), configuration: configuration) { _, error in
             launchError = error
             sem.signal()
         }
@@ -812,11 +978,15 @@ final class RuntimeBuilder {
         }
         let base = URL(fileURLWithPath: resourcePath, isDirectory: true)
         let iconICNS = base.appendingPathComponent("antigravity-pilot.icns")
+        let geminiIconPNG = base.appendingPathComponent("gemini-pilot-icon.png")
+        let geminiIconICNS = base.appendingPathComponent("gemini-pilot.icns")
         let resources = BuilderResources(
             dylib: base.appendingPathComponent("libantigravity_proxy.dylib"),
             launcher: base.appendingPathComponent("AntigravityProxyLauncher"),
             iconPNG: base.appendingPathComponent("icon.png"),
-            iconICNS: fileManager.fileExists(atPath: iconICNS.path) ? iconICNS : nil
+            iconICNS: fileManager.fileExists(atPath: iconICNS.path) ? iconICNS : nil,
+            geminiIconPNG: fileManager.fileExists(atPath: geminiIconPNG.path) ? geminiIconPNG : nil,
+            geminiIconICNS: fileManager.fileExists(atPath: geminiIconICNS.path) ? geminiIconICNS : nil
         )
         for url in [resources.dylib, resources.launcher, resources.iconPNG] {
             guard fileManager.fileExists(atPath: url.path) else {
@@ -858,14 +1028,17 @@ final class RuntimeBuilder {
         return nil
     }
 
-    private static func isRuntimeUsingOriginalIcon(app: URL) -> Bool {
+    private static func isRuntimeUsingOriginalIcon(app: URL, target: ProxyTargetApp = .antigravity) -> Bool {
         let info = app.appendingPathComponent("Contents/Info.plist")
         guard let data = try? Data(contentsOf: info),
               let plist = try? PropertyListSerialization.propertyList(from: data, options: [], format: nil) as? [String: Any],
               let iconFile = plist["CFBundleIconFile"] as? String else {
             return true
         }
-        return iconFile != "antigravity-pilot.icns" && iconFile != "antigravity-proxy.icns"
+        return iconFile != target.runtimeIconFileName
+            && iconFile != "antigravity-pilot.icns"
+            && iconFile != "antigravity-proxy.icns"
+            && iconFile != "gemini-pilot.icns"
     }
 
     private static func sha256File(_ url: URL) -> String? {
@@ -966,7 +1139,9 @@ final class RuntimeBuilder {
         signingIdentitySHA1: String? = nil,
         pilotAppPath: String? = RuntimeBuilder.currentPilotAppPath(),
         systemSnapshot: SystemProxySnapshot? = nil,
-        passwordOverride: String? = nil
+        passwordOverride: String? = nil,
+        targetApp: ProxyTargetApp? = nil,
+        sourceAppPath: String? = nil
     ) throws {
         let resolved = resolveRuntimeProxyTarget(
             config: config,
@@ -989,6 +1164,15 @@ final class RuntimeBuilder {
             "no_proxy=\(noProxy)",
             "NODE_USE_ENV_PROXY=1"
         ]
+        if let targetApp {
+            lines.append("AG_TARGET_APP=\(targetApp.rawValue)")
+            lines.append("AG_REAL_EXECUTABLE=\(targetApp.realExecutableName)")
+            lines.append("AG_PROXY_DNS_MODE=\(targetApp.defaultDNSModeEnvValue)")
+            lines.append("AG_NW_PROXY=\(targetApp == .gemini ? "1" : "0")")
+        }
+        if let sourceAppPath, !sourceAppPath.isEmpty {
+            lines.append("AG_SOURCE_APP_PATH=\(sourceAppPath)")
+        }
         if let pilotAppPath, !pilotAppPath.isEmpty {
             lines.append("AG_PILOT_APP_PATH=\(pilotAppPath)")
         }
@@ -1047,13 +1231,15 @@ final class RuntimeBuilder {
     }
 
     private func prepareIcon(resources: BuilderResources, appResources: URL) throws -> RuntimeIcon {
-        let iconName = "antigravity-pilot.icns"
+        let iconName = target.runtimeIconFileName
         let iconURL = appResources.appendingPathComponent(iconName)
         try? fileManager.removeItem(at: iconURL)
-        if let bundledICNS = resources.iconICNS, fileManager.fileExists(atPath: bundledICNS.path) {
+        let preferredICNS = (target == .gemini) ? (resources.geminiIconICNS ?? resources.iconICNS) : resources.iconICNS
+        let preferredPNG = (target == .gemini) ? (resources.geminiIconPNG ?? resources.iconPNG) : resources.iconPNG
+        if let bundledICNS = preferredICNS, fileManager.fileExists(atPath: bundledICNS.path) {
             try fileManager.copyItem(at: bundledICNS, to: iconURL)
         } else {
-            try generateICNS(from: resources.iconPNG, to: iconURL)
+            try generateICNS(from: preferredPNG, to: iconURL)
         }
         return RuntimeIcon(name: iconName, icns: iconURL)
     }
@@ -1119,17 +1305,53 @@ final class RuntimeBuilder {
     private func configureRuntimeApp(app: URL, icon: RuntimeIcon?) throws {
         let info = app.appendingPathComponent("Contents/Info.plist")
         try plistSetOrAdd(info, "CFBundleExecutable", "AntigravityProxyLauncher")
-        try plistSetOrAdd(info, "CFBundleIdentifier", "com.google.antigravity.pilot.runtime")
-        try plistSetOrAdd(info, "CFBundleDisplayName", "Antigravity (Pilot)")
-        plistDeleteIfExists(info, "CFBundleIconName")
+        try plistSetOrAdd(info, "CFBundleIdentifier", target.runtimeBundleIdentifier)
+        try plistSetOrAdd(info, "CFBundleDisplayName", target.runtimeDisplayName)
         if let icon {
+            plistDeleteIfExists(info, "CFBundleIconName")
             try plistSetOrAdd(info, "CFBundleIconFile", icon.name)
+        } else if target.isElectronApp {
+            plistDeleteIfExists(info, "CFBundleIconName")
         }
 
-        try setHelper(app, "Antigravity Helper.app", "com.google.antigravity.pilot.runtime.helper", icon: icon)
-        try setHelper(app, "Antigravity Helper (GPU).app", "com.google.antigravity.pilot.runtime.helper.GPU", icon: icon)
-        try setHelper(app, "Antigravity Helper (Plugin).app", "com.google.antigravity.pilot.runtime.helper.Plugin", icon: icon)
-        try setHelper(app, "Antigravity Helper (Renderer).app", "com.google.antigravity.pilot.runtime.helper.Renderer", icon: icon)
+        if target.isElectronApp {
+            try setHelper(app, "Antigravity Helper.app", "com.google.antigravity.pilot.runtime.helper", icon: icon)
+            try setHelper(app, "Antigravity Helper (GPU).app", "com.google.antigravity.pilot.runtime.helper.GPU", icon: icon)
+            try setHelper(app, "Antigravity Helper (Plugin).app", "com.google.antigravity.pilot.runtime.helper.Plugin", icon: icon)
+            try setHelper(app, "Antigravity Helper (Renderer).app", "com.google.antigravity.pilot.runtime.helper.Renderer", icon: icon)
+        } else {
+            try rewriteNestedBundleIdentifiers(in: app, oldPrefix: target.sourceBundleIdentifier, newPrefix: target.runtimeBundleIdentifier)
+        }
+    }
+
+    private func rewriteNestedBundleIdentifiers(in app: URL, oldPrefix: String, newPrefix: String) throws {
+        let nestedDirs = [
+            app.appendingPathComponent("Contents/PlugIns", isDirectory: true),
+            app.appendingPathComponent("Contents/XPCServices", isDirectory: true),
+            app.appendingPathComponent("Contents/Helpers", isDirectory: true)
+        ]
+        for dir in nestedDirs {
+            guard let children = try? fileManager.contentsOfDirectory(
+                at: dir,
+                includingPropertiesForKeys: nil,
+                options: [.skipsHiddenFiles]
+            ) else { continue }
+            for child in children where ["appex", "xpc", "app"].contains(child.pathExtension.lowercased()) {
+                let plistURL = child.appendingPathComponent("Contents/Info.plist")
+                guard fileManager.fileExists(atPath: plistURL.path),
+                      let data = try? Data(contentsOf: plistURL),
+                      let plist = try? PropertyListSerialization.propertyList(from: data, options: [], format: nil) as? [String: Any],
+                      let bundleID = plist["CFBundleIdentifier"] as? String else {
+                    continue
+                }
+                if bundleID == oldPrefix {
+                    try plistSetOrAdd(plistURL, "CFBundleIdentifier", "\(newPrefix).\(child.deletingPathExtension().lastPathComponent)")
+                } else if bundleID.hasPrefix(oldPrefix + ".") {
+                    let suffix = String(bundleID.dropFirst(oldPrefix.count))
+                    try plistSetOrAdd(plistURL, "CFBundleIdentifier", newPrefix + suffix)
+                }
+            }
+        }
     }
 
     private func setHelper(_ app: URL, _ helperName: String, _ helperID: String, icon: RuntimeIcon?) throws {
@@ -1186,6 +1408,23 @@ final class RuntimeBuilder {
             }
         }
 
+        // Strip Apple restricted / provisioning-profile-bound entitlements that trigger AMFI SIGKILL on local re-sign.
+        let restrictedKeys: Set<String> = [
+            "com.apple.application-identifier",
+            "com.apple.developer.team-identifier",
+            "com.apple.developer.aps-environment",
+            "com.apple.developer.associated-domains",
+            "keychain-access-groups",
+            "com.apple.security.application-groups",
+            "com.apple.developer.icloud-container-identifiers",
+            "com.apple.developer.icloud-services",
+            "com.apple.developer.ubiquity-container-identifiers",
+            "com.apple.developer.ubiquity-kvstore-identifier"
+        ]
+        for key in restrictedKeys {
+            dict.removeValue(forKey: key)
+        }
+
         if dict.isEmpty {
             dict = [
                 "com.apple.security.automation.apple-events": true,
@@ -1197,6 +1436,7 @@ final class RuntimeBuilder {
         dict["com.apple.security.cs.allow-dyld-environment-variables"] = true
         dict["com.apple.security.cs.disable-library-validation"] = true
         dict["com.apple.security.cs.allow-jit"] = true
+        dict["com.apple.security.cs.allow-unsigned-executable-memory"] = true
 
         if let data = try? PropertyListSerialization.data(fromPropertyList: dict, format: .xml, options: 0) {
             return data
@@ -1226,8 +1466,8 @@ final class RuntimeBuilder {
 
     private func prepareMergedEntitlements() throws -> URL {
         try support.ensureRoot()
-        let url = support.root.appendingPathComponent("antigravity-pilot.entitlements.plist")
-        let data = Self.buildMergedEntitlementsData(fromSourceApp: support.sourceApp)
+        let url = support.entitlementsURL(for: target)
+        let data = Self.buildMergedEntitlementsData(fromSourceApp: support.sourceApp(for: target))
         try data.write(to: url, options: .atomic)
         return url
     }
@@ -1247,6 +1487,7 @@ final class RuntimeBuilder {
         entitlements="$2"
         identity="$3"
         keychain="${4:-}"
+        real_exec="$5"
 
         sign_args=(--force --sign "$identity")
         if [[ "$identity" != "-" ]]; then
@@ -1256,21 +1497,24 @@ final class RuntimeBuilder {
           sign_args+=(--keychain "$keychain")
         fi
 
-        ag_bin="$app/Contents/MacOS/Antigravity"
-        if [[ -f "$ag_bin" ]]; then
+        real_bin="$app/Contents/MacOS/$real_exec"
+        if [[ -f "$real_bin" ]]; then
           tmp_dir="$(/usr/bin/mktemp -d "${TMPDIR:-/tmp}/ag-sign.XXXXXX")"
           trap 'rm -rf "$tmp_dir"' EXIT
-          /bin/mv "$ag_bin" "$tmp_dir/Antigravity"
-          /usr/bin/codesign "${sign_args[@]}" --options runtime --entitlements "$entitlements" "$tmp_dir/Antigravity"
-          /bin/mv "$tmp_dir/Antigravity" "$ag_bin"
-          /bin/chmod +x "$ag_bin"
+          /bin/mv "$real_bin" "$tmp_dir/$real_exec"
+          /usr/bin/codesign "${sign_args[@]}" --options runtime --entitlements "$entitlements" "$tmp_dir/$real_exec"
+          /bin/mv "$tmp_dir/$real_exec" "$real_bin"
+          /bin/chmod +x "$real_bin"
         fi
+
+        # Remove Apple provisioning profiles inside the isolated local-signed copy so AMFI won't reject ad-hoc/local certs
+        /usr/bin/find "$app/Contents" -name 'embedded.provisionprofile' -delete 2>/dev/null || true
 
         while IFS= read -r -d '' item; do
           if /usr/bin/file "$item" | /usr/bin/grep -q 'Mach-O'; then
             /usr/bin/codesign "${sign_args[@]}" --options runtime --entitlements "$entitlements" "$item" >/dev/null 2>&1 || true
           fi
-        done < <(/usr/bin/find "$app/Contents/Frameworks" "$app/Contents/Resources" -type f \\( -perm -111 -o -name '*.dylib' -o -name '*.so' -o -name '*.node' \\) -print0 2>/dev/null)
+        done < <(/usr/bin/find "$app/Contents/Frameworks" "$app/Contents/Resources" "$app/Contents/Helpers" -type f \\( -perm -111 -o -name '*.dylib' -o -name '*.so' -o -name '*.node' \\) -print0 2>/dev/null)
 
         for fw in "$app/Contents/Frameworks"/*.framework; do
           if [[ -e "$fw" ]]; then
@@ -1278,9 +1522,15 @@ final class RuntimeBuilder {
           fi
         done
 
-        for helper in "$app/Contents/Frameworks"/Antigravity\\ Helper*.app; do
+        for helper in "$app/Contents/Frameworks"/Antigravity\\ Helper*.app "$app/Contents/Helpers"/*.app; do
           if [[ -e "$helper" ]]; then
             /usr/bin/codesign "${sign_args[@]}" --options runtime --entitlements "$entitlements" "$helper"
+          fi
+        done
+
+        for nested in "$app/Contents/XPCServices"/*.xpc "$app/Contents/PlugIns"/*.appex; do
+          if [[ -e "$nested" ]]; then
+            /usr/bin/codesign "${sign_args[@]}" --options runtime --entitlements "$entitlements" "$nested"
           fi
         done
 
@@ -1297,7 +1547,8 @@ final class RuntimeBuilder {
                 app.path,
                 entitlements.path,
                 signingIdentity?.sha1 ?? "-",
-                signingIdentity?.keychainPath ?? ""
+                signingIdentity?.keychainPath ?? "",
+                target.realExecutableName
             ]
         )
     }
@@ -1591,8 +1842,10 @@ enum AsarIconPatcher {
 @MainActor
 final class AppModel: ObservableObject {
     @Published var config: ProxyConfig = .defaultConfig
+    @Published var selectedTarget: ProxyTargetApp = .antigravity
+    @Published var antigravitySourceVersion: String = ""
     @Published var status: String = L10n.t("准备就绪", "Ready")
-    @Published var runtimeSummary: String = L10n.t("正在检查本机 Antigravity 状态...", "Checking Antigravity installation...")
+    @Published var runtimeSummary: String = L10n.t("正在检查本机应用状态...", "Checking app installation...")
     @Published var runtimeStatusKind: RuntimeStatusKind = .notBuilt
     @Published var healthReport: ProxyHealthReport = .checking
     @Published var runningInstances: [RunningInstanceInfo] = []
@@ -1611,6 +1864,18 @@ final class AppModel: ObservableObject {
     @Published var localSigningStatus: LocalSigningStatus = .notProvisioned
     @Published var isConfiguringSigning = false
     @Published var runtimeBundleIsAdHoc = true
+    @Published var hasInstalledRuntimeCopy = false
+
+    private struct TargetRuntimeSnapshot: Sendable {
+        let runtimeSummary: String
+        let runtimeStatusKind: RuntimeStatusKind
+        let hotUpdateStatus: HotUpdateCheckResult
+        let canHotUpdate: Bool
+        let runtimeBundleIsAdHoc: Bool
+        let hasInstalledCopy: Bool
+    }
+
+    private var targetSnapshots: [ProxyTargetApp: TargetRuntimeSnapshot] = [:]
 
     func requestOpenTab(_ tab: MainTab) {
         requestedTab = tab
@@ -1633,54 +1898,294 @@ final class AppModel: ObservableObject {
     private var debounceNoProxyTask: Task<Void, Never>?
     private var dismissSuccessTask: Task<Void, Never>?
 
-    private lazy var cachedOriginalIcon: NSImage = {
-        let icnsURL = support.sourceApp.appendingPathComponent("Contents/Resources/icon.icns")
-        if let image = NSImage(contentsOf: icnsURL) {
+    var isAntigravityNativeNoTunSupported: Bool {
+        ProxyTargetApp.isAntigravityNativeNoTunSupported(version: antigravitySourceVersion)
+    }
+
+    var activeIconStyle: RuntimeIconStyle {
+        get { config.iconStyle(for: selectedTarget) }
+        set { config.setIconStyle(newValue, for: selectedTarget) }
+    }
+
+    private var cachedOriginalIcons: [ProxyTargetApp: NSImage] = [:]
+    private var cachedBadgedIcons: [ProxyTargetApp: NSImage] = [:]
+    private lazy var cachedGeminiPilotIcon: NSImage = {
+        if let iconPNG = Bundle.main.resourceURL?.appendingPathComponent("gemini-pilot-icon.png"),
+           let image = NSImage(contentsOf: iconPNG) {
             return image
-        }
-        if FileManager.default.fileExists(atPath: support.sourceApp.path) {
-            return NSWorkspace.shared.icon(forFile: support.sourceApp.path)
         }
         return NSApplication.shared.applicationIconImage
     }()
 
-    private lazy var cachedBadgedIcon: NSImage = {
+    func originalAppIcon(for target: ProxyTargetApp) -> NSImage {
+        if let hit = cachedOriginalIcons[target] {
+            return hit
+        }
+        let sourceURL = support.sourceApp(for: target)
+        let image: NSImage
+        if let icnsURL = RuntimeIconComposer.resolveSourceIconURL(sourceApp: sourceURL),
+           let loaded = NSImage(contentsOf: icnsURL) {
+            image = loaded
+        } else if FileManager.default.fileExists(atPath: sourceURL.path) {
+            image = NSWorkspace.shared.icon(forFile: sourceURL.path)
+        } else {
+            image = NSApplication.shared.applicationIconImage
+        }
+        cachedOriginalIcons[target] = image
+        return image
+    }
+
+    func badgedRuntimeIcon(for target: ProxyTargetApp) -> NSImage {
+        if let hit = cachedBadgedIcons[target] {
+            return hit
+        }
+        let sourceURL = support.sourceApp(for: target)
+        let image: NSImage
         if let iconPNG = Bundle.main.resourceURL?.appendingPathComponent("icon.png"),
            FileManager.default.fileExists(atPath: iconPNG.path),
            let composed = RuntimeIconComposer.composeOriginalWithBadgeNSImage(
-               sourceApp: support.sourceApp,
+               sourceApp: sourceURL,
                pilotIconPNG: iconPNG
            ) {
-            return composed
+            image = composed
+        } else {
+            image = originalAppIcon(for: target)
         }
-        return NSApplication.shared.applicationIconImage
-    }()
+        cachedBadgedIcons[target] = image
+        return image
+    }
+
+    func pilotRuntimeIcon(for target: ProxyTargetApp) -> NSImage {
+        switch target {
+        case .antigravity:
+            return NSApplication.shared.applicationIconImage
+        case .gemini:
+            return cachedGeminiPilotIcon
+        }
+    }
 
     var pilotAppIcon: NSImage {
         NSApplication.shared.applicationIconImage
     }
 
     var originalAppIcon: NSImage {
-        cachedOriginalIcon
+        originalAppIcon(for: selectedTarget)
     }
 
     var badgedRuntimeIcon: NSImage {
-        cachedBadgedIcon
+        badgedRuntimeIcon(for: selectedTarget)
     }
 
     var previewIcon: NSImage {
-        switch config.runtimeIconStyle {
+        switch config.iconStyle(for: selectedTarget) {
         case .originalWithBadge:
-            return cachedBadgedIcon
+            return badgedRuntimeIcon(for: selectedTarget)
         case .pilotCat:
-            return NSApplication.shared.applicationIconImage
+            return pilotRuntimeIcon(for: selectedTarget)
         case .original:
-            return cachedOriginalIcon
+            return originalAppIcon(for: selectedTarget)
         }
     }
 
     var appVersionText: String {
-        (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String) ?? "0.2.4"
+        (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String) ?? "0.3.0"
+    }
+
+    private func applyTargetSnapshot(_ snapshot: TargetRuntimeSnapshot, for target: ProxyTargetApp) {
+        guard target == selectedTarget else { return }
+        runtimeSummary = snapshot.runtimeSummary
+        runtimeStatusKind = snapshot.runtimeStatusKind
+        hotUpdateStatus = snapshot.hotUpdateStatus
+        canHotUpdate = snapshot.canHotUpdate
+        runtimeBundleIsAdHoc = snapshot.runtimeBundleIsAdHoc
+        hasInstalledRuntimeCopy = snapshot.hasInstalledCopy
+    }
+
+    nonisolated private static func buildTargetSnapshot(
+        for target: ProxyTargetApp,
+        config: ProxyConfig,
+        support: AppSupport,
+        resolvedIdentity: ResolvedSigningIdentity?,
+        hasPreResolvedIdentity: Bool,
+        skipSignatureVerify: Bool,
+        previousAdHoc: Bool
+    ) -> TargetRuntimeSnapshot {
+        let lang = config.appLanguage
+        let sourceURL = support.sourceApp(for: target)
+        let runtimeURL = support.runtimeApp(for: target)
+        let sourcePlist = sourceURL.appendingPathComponent("Contents/Info.plist")
+        let sourceVersion = RuntimeBuilder.readBundleShortVersion(at: sourcePlist)
+        let sourceBuild = RuntimeBuilder.readBundleVersion(at: sourcePlist)
+        let runtimeExists = FileManager.default.fileExists(atPath: runtimeURL.path)
+        let runtimeProxyEnv = runtimeURL.appendingPathComponent("Contents/Resources/proxy.env")
+        let builtVersion = RuntimeBuilder.readEnvValue(
+            key: "AG_SOURCE_VERSION",
+            from: runtimeProxyEnv
+        )
+        let builtBuild = RuntimeBuilder.readEnvValue(
+            key: "AG_SOURCE_BUILD",
+            from: runtimeProxyEnv
+        )
+        let buildMismatch = !sourceBuild.isEmpty && !(builtBuild?.isEmpty ?? true) && builtBuild != sourceBuild
+        let hasLegacyUpdaterConfig = target.isElectronApp && runtimeExists && FileManager.default.fileExists(
+            atPath: runtimeURL.appendingPathComponent("Contents/Resources/app-update.yml").path
+        )
+
+        guard !sourceVersion.isEmpty else {
+            return TargetRuntimeSnapshot(
+                runtimeSummary: L10n.t(
+                    "未检测到原版 \(target.sourceAppPath)",
+                    "Original \(target.sourceAppPath) not found",
+                    lang
+                ),
+                runtimeStatusKind: .missingSource,
+                hotUpdateStatus: .missingSourceApp,
+                canHotUpdate: false,
+                runtimeBundleIsAdHoc: true,
+                hasInstalledCopy: runtimeExists
+            )
+        }
+
+        if !runtimeExists {
+            return TargetRuntimeSnapshot(
+                runtimeSummary: L10n.t(
+                    zhHans: "原版 \(sourceVersion) · 尚未生成代理副本",
+                    zhHant: "原版 \(sourceVersion) · 尚未產生代理副本",
+                    en: "Source \(sourceVersion) · Runtime copy not built yet",
+                    ru: "Оригинал \(sourceVersion) · Копия ещё не собрана",
+                    lang
+                ),
+                runtimeStatusKind: .notBuilt,
+                hotUpdateStatus: .runtimeNotBuilt,
+                canHotUpdate: false,
+                runtimeBundleIsAdHoc: true,
+                hasInstalledCopy: false
+            )
+        }
+
+        var summary: String
+        var statusKind: RuntimeStatusKind
+        if let builtVersion, !builtVersion.isEmpty {
+            if builtVersion == sourceVersion && !buildMismatch && !hasLegacyUpdaterConfig {
+                summary = L10n.t(
+                    zhHans: "原版 \(sourceVersion) · 代理副本已就绪 (\(builtVersion))",
+                    zhHant: "原版 \(sourceVersion) · 代理副本已就緒 (\(builtVersion))",
+                    en: "Source \(sourceVersion) · Runtime ready (\(builtVersion))",
+                    ru: "Оригинал \(sourceVersion) · Копия готова (\(builtVersion))",
+                    lang
+                )
+                statusKind = .ready
+            } else if builtVersion != sourceVersion || buildMismatch {
+                summary = L10n.t(
+                    zhHans: "原版 \(sourceVersion) · 副本 \(builtVersion)（需重建）",
+                    zhHant: "原版 \(sourceVersion) · 副本 \(builtVersion)（需重建）",
+                    en: "Source \(sourceVersion) · Copy \(builtVersion) (rebuild needed)",
+                    ru: "Оригинал \(sourceVersion) · Копия \(builtVersion) (пересборка)",
+                    lang
+                )
+                statusKind = .updateNeeded
+            } else {
+                summary = L10n.t(
+                    zhHans: "原版 \(sourceVersion) · 需一次性重建以停用副本内报错循环",
+                    zhHant: "原版 \(sourceVersion) · 需一次性重建以停用副本內報錯迴圈",
+                    en: "Source \(sourceVersion) · One-time rebuild needed to disable broken copy updater",
+                    ru: "Оригинал \(sourceVersion) · Нужна разовая пересборка для отключения цикла ошибок",
+                    lang
+                )
+                statusKind = .updateNeeded
+            }
+        } else {
+            summary = L10n.t(
+                zhHans: "原版 \(sourceVersion) · 代理副本已就绪",
+                zhHant: "原版 \(sourceVersion) · 代理副本已就緒",
+                en: "Source \(sourceVersion) · Runtime ready",
+                ru: "Оригинал \(sourceVersion) · Копия готова",
+                lang
+            )
+            statusKind = .ready
+        }
+
+        let evaluation = RuntimeBuilder.evaluateHotUpdate(
+            config: config,
+            target: target,
+            support: support,
+            resolvedIdentity: resolvedIdentity,
+            hasPreResolvedIdentity: hasPreResolvedIdentity,
+            skipSignatureVerify: skipSignatureVerify
+        )
+        let runtimeAdHoc = skipSignatureVerify
+            ? previousAdHoc
+            : SigningIdentityManager.isBundleAdHoc(runtimeURL)
+
+        if evaluation == .pilotIconUpdated, statusKind == .ready {
+            statusKind = .updateNeeded
+            summary = L10n.t(
+                zhHans: "原版 \(sourceVersion) · 检测到新 Pilot 图标，点击右侧重建以同步 Dock",
+                zhHant: "原版 \(sourceVersion) · 偵測到新 Pilot 圖示，點擊右側重建以同步 Dock",
+                en: "Source \(sourceVersion) · New Pilot icon ready — click Rebuild to update Dock",
+                ru: "Оригинал \(sourceVersion) · Новый значок Pilot — пересоберите для обновления Dock",
+                lang
+            )
+        } else if evaluation == .signingIdentityChanged, statusKind == .ready {
+            statusKind = .updateNeeded
+            summary = L10n.t(
+                zhHans: "原版 \(sourceVersion) · 需重建一次副本以应用固定证书签名",
+                zhHant: "原版 \(sourceVersion) · 需重建一次副本以套用固定憑證簽章",
+                en: "Source \(sourceVersion) · Rebuild once to apply persistent signing",
+                ru: "Оригинал \(sourceVersion) · Пересоберите копию для применения постоянной подписи",
+                lang
+            )
+        } else if !evaluation.canHotUpdate, statusKind == .ready {
+            statusKind = .updateNeeded
+            if let builtVersion, !builtVersion.isEmpty {
+                summary = L10n.t(
+                    zhHans: "原版 \(sourceVersion) · 副本 \(builtVersion)",
+                    zhHant: "原版 \(sourceVersion) · 副本 \(builtVersion)",
+                    en: "Source \(sourceVersion) · Copy \(builtVersion)",
+                    ru: "Оригинал \(sourceVersion) · Копия \(builtVersion)",
+                    lang
+                )
+            } else {
+                summary = L10n.t(
+                    zhHans: "原版 \(sourceVersion) · 代理副本待同步",
+                    zhHant: "原版 \(sourceVersion) · 代理副本待同步",
+                    en: "Source \(sourceVersion) · Runtime copy needs sync",
+                    ru: "Оригинал \(sourceVersion) · Требуется синхронизация копии",
+                    lang
+                )
+            }
+        }
+
+        return TargetRuntimeSnapshot(
+            runtimeSummary: summary,
+            runtimeStatusKind: statusKind,
+            hotUpdateStatus: evaluation,
+            canHotUpdate: evaluation.canHotUpdate,
+            runtimeBundleIsAdHoc: runtimeAdHoc,
+            hasInstalledCopy: true
+        )
+    }
+
+    func selectTarget(_ target: ProxyTargetApp) {
+        guard selectedTarget != target else { return }
+        selectedTarget = target
+        if let cached = targetSnapshots[target] {
+            applyTargetSnapshot(cached, for: target)
+        } else {
+            let fast = Self.buildTargetSnapshot(
+                for: target,
+                config: config,
+                support: support,
+                resolvedIdentity: nil,
+                hasPreResolvedIdentity: true,
+                skipSignatureVerify: true,
+                previousAdHoc: runtimeBundleIsAdHoc
+            )
+            targetSnapshots[target] = fast
+            applyTargetSnapshot(fast, for: target)
+        }
+        refreshRunningInstances()
+        refreshRuntimeStatus(silentIfCached: true)
     }
 
     func load() {
@@ -1689,6 +2194,8 @@ final class AppModel: ObservableObject {
         } else {
             config = .defaultConfig
         }
+        // Always default to Antigravity on app launch regardless of last-viewed target
+        selectedTarget = .antigravity
         L10n.current = config.appLanguage
         status = L10n.t("准备就绪", "Ready", config.appLanguage)
         refreshRuntimeStatus()
@@ -1700,6 +2207,7 @@ final class AppModel: ObservableObject {
 
     func applyLanguageChange() {
         L10n.current = config.appLanguage
+        targetSnapshots.removeAll()
         savePreferencesOnly()
         refreshLoginItemState()
         refreshMcpPluginStatus()
@@ -1721,147 +2229,158 @@ final class AppModel: ObservableObject {
         checkProxyHealth()
     }
 
-    func refreshRuntimeStatus() {
+    func refreshRuntimeStatus(silentIfCached: Bool = false) {
         runtimeStatusGeneration += 1
         let gen = runtimeStatusGeneration
-        let lang = config.appLanguage
-        let sourcePlist = support.sourceApp.appendingPathComponent("Contents/Info.plist")
-        let sourceVersion = RuntimeBuilder.readBundleShortVersion(at: sourcePlist)
-        let sourceBuild = RuntimeBuilder.readBundleVersion(at: sourcePlist)
-        let runtimeExists = FileManager.default.fileExists(atPath: support.runtimeApp.path)
-        let runtimeProxyEnv = support.runtimeApp.appendingPathComponent("Contents/Resources/proxy.env")
-        let builtVersion = RuntimeBuilder.readEnvValue(
-            key: "AG_SOURCE_VERSION",
-            from: runtimeProxyEnv
-        )
-        let builtBuild = RuntimeBuilder.readEnvValue(
-            key: "AG_SOURCE_BUILD",
-            from: runtimeProxyEnv
-        )
-        let buildMismatch = !sourceBuild.isEmpty && !(builtBuild?.isEmpty ?? true) && builtBuild != sourceBuild
-        let hasLegacyUpdaterConfig = runtimeExists && FileManager.default.fileExists(
-            atPath: support.runtimeApp.appendingPathComponent("Contents/Resources/app-update.yml").path
-        )
+        let target = selectedTarget
 
-        guard !sourceVersion.isEmpty else {
-            runtimeSummary = L10n.t(
-                "未检测到原版 /Applications/Antigravity.app",
-                "Original /Applications/Antigravity.app not found",
-                lang
-            )
-            runtimeStatusKind = .missingSource
-            hotUpdateStatus = .missingSourceApp
-            canHotUpdate = false
-            return
-        }
+        let agPlist = support.sourceApp(for: .antigravity).appendingPathComponent("Contents/Info.plist")
+        antigravitySourceVersion = RuntimeBuilder.readBundleShortVersion(at: agPlist)
 
-        if !runtimeExists {
-            runtimeSummary = L10n.t(
-                zhHans: "原版 \(sourceVersion) · 尚未生成代理副本",
-                zhHant: "原版 \(sourceVersion) · 尚未產生代理副本",
-                en: "Source \(sourceVersion) · Runtime copy not built yet",
-                ru: "Оригинал \(sourceVersion) · Копия ещё не собрана",
-                lang
+        if !silentIfCached || targetSnapshots[target] == nil {
+            let previousAdHoc = targetSnapshots[target]?.runtimeBundleIsAdHoc ?? runtimeBundleIsAdHoc
+            let fastSnapshot = Self.buildTargetSnapshot(
+                for: target,
+                config: config,
+                support: support,
+                resolvedIdentity: nil,
+                hasPreResolvedIdentity: true,
+                skipSignatureVerify: true,
+                previousAdHoc: previousAdHoc
             )
-            runtimeStatusKind = .notBuilt
-            hotUpdateStatus = .runtimeNotBuilt
-            canHotUpdate = false
-        } else if let builtVersion, !builtVersion.isEmpty {
-            if builtVersion == sourceVersion && !buildMismatch && !hasLegacyUpdaterConfig {
-                runtimeSummary = L10n.t(
-                    zhHans: "原版 \(sourceVersion) · 代理副本已就绪 (\(builtVersion))",
-                    zhHant: "原版 \(sourceVersion) · 代理副本已就緒 (\(builtVersion))",
-                    en: "Source \(sourceVersion) · Runtime ready (\(builtVersion))",
-                    ru: "Оригинал \(sourceVersion) · Копия готова (\(builtVersion))",
-                    lang
-                )
-                runtimeStatusKind = .ready
-            } else if builtVersion != sourceVersion || buildMismatch {
-                runtimeSummary = L10n.t(
-                    zhHans: "原版 \(sourceVersion) · 副本 \(builtVersion)（需重建）",
-                    zhHant: "原版 \(sourceVersion) · 副本 \(builtVersion)（需重建）",
-                    en: "Source \(sourceVersion) · Copy \(builtVersion) (rebuild needed)",
-                    ru: "Оригинал \(sourceVersion) · Копия \(builtVersion) (пересборка)",
-                    lang
-                )
-                runtimeStatusKind = .updateNeeded
-            } else {
-                runtimeSummary = L10n.t(
-                    zhHans: "原版 \(sourceVersion) · 需一次性重建以停用副本内报错循环",
-                    zhHant: "原版 \(sourceVersion) · 需一次性重建以停用副本內報錯迴圈",
-                    en: "Source \(sourceVersion) · One-time rebuild needed to disable broken copy updater",
-                    ru: "Оригинал \(sourceVersion) · Нужна разовая пересборка для отключения цикла ошибок",
-                    lang
-                )
-                runtimeStatusKind = .updateNeeded
-            }
-        } else {
-            runtimeSummary = L10n.t(
-                zhHans: "原版 \(sourceVersion) · 代理副本已就绪",
-                zhHant: "原版 \(sourceVersion) · 代理副本已就緒",
-                en: "Source \(sourceVersion) · Runtime ready",
-                ru: "Оригинал \(sourceVersion) · Копия готова",
-                lang
-            )
-            runtimeStatusKind = .ready
+            targetSnapshots[target] = fastSnapshot
+            applyTargetSnapshot(fastSnapshot, for: target)
         }
 
         let currentCfg = config
         let currentSupport = support
-        DispatchQueue.global(qos: .utility).async { [weak self] in
-            let evaluation = RuntimeBuilder.evaluateHotUpdate(config: currentCfg, support: currentSupport)
-            let signingStatus = SigningIdentityManager(support: currentSupport).inspectStatus()
-            let runtimeAdHoc = SigningIdentityManager.isBundleAdHoc(currentSupport.runtimeApp)
+        let previousAdHocByTarget: [ProxyTargetApp: Bool] = [
+            .antigravity: targetSnapshots[.antigravity]?.runtimeBundleIsAdHoc ?? true,
+            .gemini: targetSnapshots[.gemini]?.runtimeBundleIsAdHoc ?? true
+        ]
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let signingManager = SigningIdentityManager(support: currentSupport)
+            let signingStatus = signingManager.inspectStatus()
+            let resolvedIdentity: ResolvedSigningIdentity? = (currentCfg.signingMode == .localSelfSigned)
+                ? signingManager.resolveReadyIdentity()
+                : nil
+
+            var evaluated: [ProxyTargetApp: TargetRuntimeSnapshot] = [:]
+            for item in ProxyTargetApp.allCases {
+                evaluated[item] = Self.buildTargetSnapshot(
+                    for: item,
+                    config: currentCfg,
+                    support: currentSupport,
+                    resolvedIdentity: resolvedIdentity,
+                    hasPreResolvedIdentity: true,
+                    skipSignatureVerify: false,
+                    previousAdHoc: previousAdHocByTarget[item] ?? true
+                )
+            }
+
             DispatchQueue.main.async {
                 guard let self, self.runtimeStatusGeneration == gen else { return }
-                self.hotUpdateStatus = evaluation
-                self.canHotUpdate = evaluation.canHotUpdate
                 self.localSigningStatus = signingStatus
-                self.runtimeBundleIsAdHoc = runtimeAdHoc
-                if evaluation == .pilotIconUpdated, self.runtimeStatusKind == .ready {
-                    self.runtimeStatusKind = .updateNeeded
-                    self.runtimeSummary = L10n.t(
-                        zhHans: "原版 \(sourceVersion) · 检测到新 Pilot 图标，点击右侧重建以同步 Dock",
-                        zhHant: "原版 \(sourceVersion) · 偵測到新 Pilot 圖示，點擊右側重建以同步 Dock",
-                        en: "Source \(sourceVersion) · New Pilot icon ready — click Rebuild to update Dock",
-                        ru: "Оригинал \(sourceVersion) · Новый значок Pilot — пересоберите для обновления Dock",
-                        lang
-                    )
-                } else if evaluation == .signingIdentityChanged, self.runtimeStatusKind == .ready {
-                    self.runtimeStatusKind = .updateNeeded
-                    self.runtimeSummary = L10n.t(
-                        zhHans: "原版 \(sourceVersion) · 需重建一次副本以应用固定证书签名",
-                        zhHant: "原版 \(sourceVersion) · 需重建一次副本以套用固定憑證簽章",
-                        en: "Source \(sourceVersion) · Rebuild once to apply persistent signing",
-                        ru: "Оригинал \(sourceVersion) · Пересоберите копию для применения постоянной подписи",
-                        lang
-                    )
-                } else if !evaluation.canHotUpdate, self.runtimeStatusKind == .ready {
-                    self.runtimeStatusKind = .updateNeeded
-                    if let builtVersion, !builtVersion.isEmpty {
-                        self.runtimeSummary = L10n.t(
-                            zhHans: "原版 \(sourceVersion) · 副本 \(builtVersion)",
-                            zhHant: "原版 \(sourceVersion) · 副本 \(builtVersion)",
-                            en: "Source \(sourceVersion) · Copy \(builtVersion)",
-                            ru: "Оригинал \(sourceVersion) · Копия \(builtVersion)",
-                            lang
-                        )
-                    } else {
-                        self.runtimeSummary = L10n.t(
-                            zhHans: "原版 \(sourceVersion) · 代理副本待同步",
-                            zhHant: "原版 \(sourceVersion) · 代理副本待同步",
-                            en: "Source \(sourceVersion) · Runtime copy needs sync",
-                            ru: "Оригинал \(sourceVersion) · Требуется синхронизация копии",
-                            lang
-                        )
-                    }
+                for (item, snap) in evaluated {
+                    self.targetSnapshots[item] = snap
+                }
+                if let activeSnap = evaluated[self.selectedTarget] {
+                    self.applyTargetSnapshot(activeSnap, for: self.selectedTarget)
                 }
             }
         }
     }
 
+    func revealRuntimeCopyInFinder(for target: ProxyTargetApp? = nil) {
+        let resolvedTarget = target ?? selectedTarget
+        let runtimeURL = support.runtimeApp(for: resolvedTarget)
+        guard FileManager.default.fileExists(atPath: runtimeURL.path) else { return }
+        NSWorkspace.shared.activateFileViewerSelecting([runtimeURL])
+    }
+
+    func uninstallRuntimeCopy(for target: ProxyTargetApp? = nil) {
+        guard !isAnyOperationBusy else { return }
+        let resolvedTarget = target ?? selectedTarget
+        let lang = config.appLanguage
+        let currentSupport = support
+
+        Task {
+            isWorking = true
+            dismissFeedback()
+            status = L10n.t(
+                zhHans: "正在卸载 \(resolvedTarget.displayName) 代理副本...",
+                zhHant: "正在解除安裝 \(resolvedTarget.displayName) 代理副本...",
+                en: "Uninstalling \(resolvedTarget.displayName) runtime copy...",
+                ru: "Удаление копии \(resolvedTarget.displayName)...",
+                lang
+            )
+
+            do {
+                let instances = RunningInstanceManager.detectRunningInstances(for: resolvedTarget, support: currentSupport)
+                let pilotInstances = instances.filter { $0.kind == .runtime }
+                if !pilotInstances.isEmpty {
+                    status = L10n.t(
+                        zhHans: "正在退出运行中的 \(resolvedTarget.displayName) Pilot 副本...",
+                        zhHant: "正在結束執行中的 \(resolvedTarget.displayName) Pilot 副本...",
+                        en: "Quitting running \(resolvedTarget.displayName) Pilot copy...",
+                        ru: "Закрытие запущенной копии \(resolvedTarget.displayName) Pilot...",
+                        lang
+                    )
+                    let exited = await RunningInstanceManager.terminateGracefully(pilotInstances, timeoutSeconds: 5.0)
+                    refreshRunningInstances()
+                    if !exited {
+                        throw BuilderError.commandFailed(L10n.t(
+                            zhHans: "\(resolvedTarget.displayName) Pilot 副本未能在 5 秒内退出，请手动 Cmd + Q 退出后重试。",
+                            zhHant: "\(resolvedTarget.displayName) Pilot 副本未能在 5 秒內結束，請手動 Cmd + Q 結束後重試。",
+                            en: "\(resolvedTarget.displayName) Pilot copy did not exit within 5s. Quit with Cmd + Q and try again.",
+                            ru: "Копия \(resolvedTarget.displayName) Pilot не закрылась за 5 с. Закройте её через Cmd + Q и повторите.",
+                            lang
+                        ))
+                    }
+                }
+
+                let removed = try await Task.detached(priority: .userInitiated) {
+                    try RuntimeBuilder.removeRuntimeCopy(for: resolvedTarget, support: currentSupport, moveToTrash: true)
+                }.value
+
+                targetSnapshots.removeValue(forKey: resolvedTarget)
+                isWorking = false
+                refreshRuntimeStatus()
+                refreshRunningInstances()
+
+                let doneText: String
+                if removed {
+                    doneText = L10n.t(
+                        zhHans: "已将 \(resolvedTarget.displayName) 代理副本移入废纸篓（原版应用与数据不受影响）",
+                        zhHant: "已將 \(resolvedTarget.displayName) 代理副本移入垃圾桶（原版應用與資料不受影響）",
+                        en: "Moved \(resolvedTarget.displayName) runtime copy to Trash (original app & data untouched)",
+                        ru: "Копия \(resolvedTarget.displayName) перемещена в Корзину (оригинал и данные не затронуты)",
+                        lang
+                    )
+                } else {
+                    doneText = L10n.t(
+                        zhHans: "未找到已安装的 \(resolvedTarget.displayName) 代理副本",
+                        zhHant: "找不到已安裝的 \(resolvedTarget.displayName) 代理副本",
+                        en: "No installed \(resolvedTarget.displayName) runtime copy found",
+                        ru: "Установленная копия \(resolvedTarget.displayName) не найдена",
+                        lang
+                    )
+                }
+                status = doneText
+                showSuccessFeedback(doneText)
+            } catch {
+                isWorking = false
+                let message = error.localizedDescription
+                status = L10n.t("卸载副本失败", "Uninstall copy failed", lang)
+                showErrorFeedback(message)
+                refreshRuntimeStatus()
+                refreshRunningInstances()
+            }
+        }
+    }
+
     func refreshRunningInstances() {
-        runningInstances = RunningInstanceManager.detectRunningInstances(support: support)
+        runningInstances = RunningInstanceManager.detectRunningInstances(for: selectedTarget, support: support)
     }
 
     func refreshLoginItemState() {
@@ -1871,10 +2390,11 @@ final class AppModel: ObservableObject {
 
     func refreshSigningStatus() {
         let currentSupport = support
+        let target = selectedTarget
         Task { [weak self] in
             let result = await Task.detached(priority: .utility) {
                 let status = SigningIdentityManager(support: currentSupport).inspectStatus()
-                let adHoc = SigningIdentityManager.isBundleAdHoc(currentSupport.runtimeApp)
+                let adHoc = SigningIdentityManager.isBundleAdHoc(currentSupport.runtimeApp(for: target))
                 return (status, adHoc)
             }.value
             guard let self else { return }
@@ -1914,7 +2434,7 @@ final class AppModel: ObservableObject {
                 self.savePreferencesOnly()
                 self.refreshSigningStatus()
                 self.isConfiguringSigning = false
-                if FileManager.default.fileExists(atPath: currentSupport.runtimeApp.path),
+                if FileManager.default.fileExists(atPath: currentSupport.runtimeApp(for: self.selectedTarget).path),
                    self.runtimeBundleIsAdHoc {
                     self.showSuccessFeedback(L10n.t(
                         zhHans: "已信任本地持久化签名证书。请点击一次「重建副本」使其生效，之后重建将不再弹窗。",
@@ -2226,27 +2746,28 @@ final class AppModel: ObservableObject {
                 throw BuilderError.invalidPort(report.detailMessage)
             }
 
-            let instances = RunningInstanceManager.detectRunningInstances(support: currentSupport)
+            let target = selectedTarget
+            let instances = RunningInstanceManager.detectRunningInstances(for: target, support: currentSupport)
             runningInstances = instances
             if !instances.isEmpty {
                 if terminateRunningFirst {
                     status = L10n.t(
-                        "正在优雅退出运行中的 Antigravity...",
-                        "Gracefully quitting running Antigravity...",
+                        "正在优雅退出运行中的 \(target.displayName)...",
+                        "Gracefully quitting running \(target.displayName)...",
                         lang
                     )
                     let exited = await RunningInstanceManager.terminateGracefully(instances, timeoutSeconds: 5.0)
                     refreshRunningInstances()
                     if !exited {
                         throw BuilderError.commandFailed(L10n.t(
-                            "旧版 Antigravity 未能在 5 秒内退出，请手动 Cmd + Q 退出后重试。",
-                            "Antigravity did not exit within 5s. Quit with Cmd + Q and try again.",
+                            "旧版 \(target.displayName) 未能在 5 秒内退出，请手动 Cmd + Q 退出后重试。",
+                            "\(target.displayName) did not exit within 5s. Quit with Cmd + Q and try again.",
                             lang
                         ))
                     }
                 } else {
                     let sep = (lang.resolved == .zhHans || lang.resolved == .zhHant) ? "、" : ", "
-                    let names = instances.map { "\($0.kind.localizedName(lang)) (PID \($0.id))" }.joined(separator: sep)
+                    let names = instances.map { "\($0.kind.localizedName(lang, target: target)) (PID \($0.id))" }.joined(separator: sep)
                     throw BuilderError.commandFailed(L10n.t(
                         zhHans: "检测到正在运行的实例：\(names)。请先手动退出，或点击主按钮重启。",
                         zhHant: "偵測到正在執行的執行個體：\(names)。請先手動結束，或點擊主按鈕重新啟動。",
@@ -2262,7 +2783,7 @@ final class AppModel: ObservableObject {
             let outcome: BuildApplyOutcome = try await withCheckedThrowingContinuation { continuation in
                 DispatchQueue.global(qos: .userInitiated).async {
                     do {
-                        let builder = RuntimeBuilder(config: currentConfig, support: currentSupport) { [weak self] message in
+                        let builder = RuntimeBuilder(config: currentConfig, target: target, support: currentSupport) { [weak self] message in
                             DispatchQueue.main.async {
                                 self?.status = message
                             }
@@ -2303,14 +2824,15 @@ final class AppModel: ObservableObject {
         }
     }
 
-    func launchExistingRuntimeOnly() {
+    func launchExistingRuntimeOnly(for target: ProxyTargetApp? = nil) {
         guard !isAnyOperationBusy else { return }
+        let resolvedTarget = target ?? selectedTarget
         let lang = config.appLanguage
-        let runtime = support.runtimeApp
+        let runtime = support.runtimeApp(for: resolvedTarget)
         guard FileManager.default.fileExists(atPath: runtime.path) else {
             showErrorFeedback(L10n.t(
-                "尚未生成代理副本，请先在「代理概览」中保存并启动。",
-                "Runtime copy not built yet. Save & launch from Proxy Overview first.",
+                "尚未生成 \(resolvedTarget.displayName) 代理副本，请先在「代理概览」中保存并启动。",
+                "\(resolvedTarget.displayName) runtime copy not built yet. Save & launch from Proxy Overview first.",
                 lang
             ))
             return

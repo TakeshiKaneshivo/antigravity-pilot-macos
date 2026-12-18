@@ -99,7 +99,8 @@ final class BuilderAppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegat
         notificationService.startHookEventDarwinListener { [weak self] in
             self?.handleHookEvents()
         }
-        if FileManager.default.fileExists(atPath: appSupport.runtimeApp.path)
+        if FileManager.default.fileExists(atPath: appSupport.runtimeApp(for: .antigravity).path)
+            || FileManager.default.fileExists(atPath: appSupport.runtimeApp(for: .gemini).path)
             || appModel.config.autoCheckUpdates
             || appModel.config.notifyOnTaskComplete
             || appModel.config.notifyOnApprovalNeeded
@@ -4321,6 +4322,119 @@ enum SmokeTestRunner {
                 ),
             "PilotHookProcessor.shouldSuppressTaskNotification suppresses subagents (live & metadata) and parent while children run, allowing parent once children finish"
         )
+
+        // Dual-target Gemini support & Antigravity >= 2.39.0 native TUN-free detection
+        check(
+            !ProxyTargetApp.isAntigravityNativeNoTunSupported(version: "2.38.9")
+                && !ProxyTargetApp.isAntigravityNativeNoTunSupported(version: "1.99.0")
+                && !ProxyTargetApp.isAntigravityNativeNoTunSupported(version: "")
+                && ProxyTargetApp.isAntigravityNativeNoTunSupported(version: "2.39.0")
+                && ProxyTargetApp.isAntigravityNativeNoTunSupported(version: "2.41.3")
+                && ProxyTargetApp.isAntigravityNativeNoTunSupported(version: "3.0.0"),
+            "ProxyTargetApp.isAntigravityNativeNoTunSupported accurately classifies <2.39.0 vs >=2.39.0"
+        )
+
+        var dualTargetCfg = ProxyConfig.defaultConfig
+        dualTargetCfg.selectedTargetApp = .gemini
+        dualTargetCfg.geminiRuntimeIconStyle = .pilotCat
+        let dualEncoded = try? JSONEncoder().encode(dualTargetCfg)
+        let dualDecoded = dualEncoded.flatMap { try? JSONDecoder().decode(ProxyConfig.self, from: $0) }
+        check(
+            decodedLegacyCfg?.selectedTargetApp == .antigravity
+                && decodedLegacyCfg?.geminiRuntimeIconStyle == .originalWithBadge
+                && dualDecoded?.selectedTargetApp == .gemini
+                && dualDecoded?.geminiRuntimeIconStyle == .pilotCat
+                && dualDecoded?.iconStyle(for: .gemini) == .pilotCat
+                && dualDecoded?.iconStyle(for: .antigravity) == .originalWithBadge,
+            "ProxyConfig persists selectedTargetApp & geminiRuntimeIconStyle with backward-compatible defaults"
+        )
+
+        let geminiSourceApp = URL(fileURLWithPath: "/Applications/Gemini.app")
+        if FileManager.default.fileExists(atPath: geminiSourceApp.path) {
+            let gemEntData = RuntimeBuilder.buildMergedEntitlementsData(fromSourceApp: geminiSourceApp)
+            let gemEntText = String(data: gemEntData, encoding: .utf8) ?? ""
+            let gemIconURL = RuntimeIconComposer.resolveSourceIconURL(sourceApp: geminiSourceApp)
+            check(
+                !gemEntText.contains("com.apple.application-identifier")
+                    && !gemEntText.contains("com.apple.developer.aps-environment")
+                    && !gemEntText.contains("keychain-access-groups")
+                    && gemEntText.contains("com.apple.security.cs.allow-dyld-environment-variables")
+                    && gemEntText.contains("com.apple.security.cs.disable-library-validation")
+                    && gemIconURL?.lastPathComponent == "AppIcon.icns",
+                "Gemini entitlements strip restricted Apple keys while keeping DYLD keys and resolving AppIcon.icns"
+            )
+        }
+
+        if let launcherURL = Bundle.main.resourceURL?.appendingPathComponent("AntigravityProxyLauncher"),
+           FileManager.default.isExecutableFile(atPath: launcherURL.path) {
+            let dryTmp = FileManager.default.temporaryDirectory.appendingPathComponent("pilot-gemini-dry-\(UUID().uuidString)", isDirectory: true)
+            let dryContents = dryTmp.appendingPathComponent("Contents", isDirectory: true)
+            let dryMacOS = dryContents.appendingPathComponent("MacOS", isDirectory: true)
+            let dryRes = dryContents.appendingPathComponent("Resources", isDirectory: true)
+            try? FileManager.default.createDirectory(at: dryMacOS, withIntermediateDirectories: true)
+            try? FileManager.default.createDirectory(at: dryRes, withIntermediateDirectories: true)
+            defer { try? FileManager.default.removeItem(at: dryTmp) }
+            let dryLauncher = dryMacOS.appendingPathComponent("AntigravityProxyLauncher")
+            try? FileManager.default.copyItem(at: launcherURL, to: dryLauncher)
+            try? RuntimeBuilder.writeProxyEnv(
+                config: .defaultConfig,
+                to: dryRes.appendingPathComponent("proxy.env"),
+                sourceVersion: "1.156.8",
+                targetApp: .gemini,
+                sourceAppPath: "/Applications/Gemini.app"
+            )
+            let proc = Process()
+            proc.executableURL = dryLauncher
+            var env = ProcessInfo.processInfo.environment
+            env["AG_PROXY_LAUNCHER_DRY_RUN"] = "1"
+            env["AG_PROXY_EXTERNAL_ENV_FILE"] = dryTmp.appendingPathComponent("nonexistent.env").path
+            proc.environment = env
+            let errPipe = Pipe()
+            proc.standardError = errPipe
+            proc.standardOutput = FileHandle.nullDevice
+            try? proc.run()
+            proc.waitUntilExit()
+            let dryOut = String(data: errPipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
+            check(
+                proc.terminationStatus == 0
+                    && dryOut.contains("AG_TARGET_APP=gemini")
+                    && dryOut.contains("AG_PROXY_DNS_MODE=nw_proxy")
+                    && dryOut.contains("AG_NW_PROXY=1")
+                    && dryOut.contains("/Contents/MacOS/Gemini")
+                    && !dryOut.contains("--proxy-server=")
+                    && !dryOut.contains("--use-mock-keychain"),
+                "AntigravityProxyLauncher Gemini dry-run resolves Gemini binary, enables nw_proxy, and omits Chromium flags"
+            )
+        }
+
+        // Verify RuntimeBuilder.removeRuntimeCopy removes only isolated Runtime/<App>-Pilot.app and leaves other files intact
+        do {
+            let uninstallTmpRoot = FileManager.default.temporaryDirectory
+                .appendingPathComponent("pilot-uninstall-smoke-\(UUID().uuidString)", isDirectory: true)
+            defer { try? FileManager.default.removeItem(at: uninstallTmpRoot) }
+            let isolatedSupport = AppSupport(rootOverride: uninstallTmpRoot)
+            let agCopy = isolatedSupport.runtimeApp(for: .antigravity)
+            let gmCopy = isolatedSupport.runtimeApp(for: .gemini)
+            let sentinelCfg = isolatedSupport.configURL
+            try FileManager.default.createDirectory(at: agCopy, withIntermediateDirectories: true)
+            try FileManager.default.createDirectory(at: gmCopy, withIntermediateDirectories: true)
+            try Data("{}".utf8).write(to: sentinelCfg)
+
+            let removedAG = try RuntimeBuilder.removeRuntimeCopy(for: .antigravity, support: isolatedSupport, moveToTrash: false)
+            let removedAGAgain = try RuntimeBuilder.removeRuntimeCopy(for: .antigravity, support: isolatedSupport, moveToTrash: false)
+            let removedGM = try RuntimeBuilder.removeRuntimeCopy(for: .gemini, support: isolatedSupport, moveToTrash: false)
+            check(
+                removedAG
+                    && !removedAGAgain
+                    && removedGM
+                    && !FileManager.default.fileExists(atPath: agCopy.path)
+                    && !FileManager.default.fileExists(atPath: gmCopy.path)
+                    && FileManager.default.fileExists(atPath: sentinelCfg.path),
+                "RuntimeBuilder.removeRuntimeCopy deletes only isolated Antigravity/Gemini runtime copies while preserving config"
+            )
+        } catch {
+            check(false, "RuntimeBuilder.removeRuntimeCopy smoke test threw: \(error.localizedDescription)")
+        }
 
         exit(tracker.hasFailed ? 1 : 0)
     }

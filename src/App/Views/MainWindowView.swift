@@ -43,8 +43,8 @@ enum MainTab: String, CaseIterable, Identifiable {
         switch self {
         case .proxy:
             return L10n.t(
-                "三通道免 TUN 代理、实时健康链路与 Runtime 副本启动",
-                "3-channel TUN-free proxy, live health chain & runtime launcher",
+                "Antigravity / Gemini 免 TUN 代理、实时健康链路与副本启动",
+                "Antigravity & Gemini TUN-free proxy, live health chain & launcher",
                 lang
             )
         case .monitor:
@@ -504,7 +504,7 @@ struct MainWindowView: View {
                 }
             }
 
-            if let agBadge {
+            if let agBadge, selectedTab != .proxy || appModel.selectedTarget == .antigravity {
                 headerUpdateButton(
                     id: "ag-update",
                     text: agBadge.text,

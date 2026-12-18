@@ -20,6 +20,11 @@ struct ProxyConfigView: View {
     @State private var isHoveringProxyTip = false
     @State private var showSigningTipPopover = false
     @State private var isHoveringSigningTip = false
+    @State private var showGeminiEnginePopover = false
+    @State private var showNativeNoTunInfoPopover = false
+    @State private var isHoveringNativeNoTunInfo = false
+    @State private var pendingUninstallTarget: ProxyTargetApp?
+    @State private var lockedIdleButtonTitle: String?
 
     @State private var systemProxySnapshot: SystemProxySnapshot = SystemProxyReader.readCurrent()
     @State private var shellProxyConflicts: [ShellProxyConflict] = []
@@ -112,10 +117,8 @@ struct ProxyConfigView: View {
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 8) {
-                if !originalRunningInstances.isEmpty {
-                    runningConflictBanner
-                }
+            VStack(alignment: .leading, spacing: 6) {
+                topTargetAndWarningBar
 
                 if !shellProxyConflicts.isEmpty && !isShellConflictDismissed {
                     shellConflictBanner
@@ -134,12 +137,45 @@ struct ProxyConfigView: View {
                 quickActionsStrip
             }
             .padding(.horizontal, 20)
-            .padding(.vertical, 9)
+            .padding(.vertical, 7)
         }
         .onAppear {
             refreshSystemProxySnapshot()
             loadPasswordForActiveProfile(autoExpandIfConfigured: true)
             refreshShellProxyConflicts(resetDismiss: false)
+        }
+        .alert(
+            uninstallAlertTitle,
+            isPresented: Binding(
+                get: { pendingUninstallTarget != nil },
+                set: { if !$0 { pendingUninstallTarget = nil } }
+            ),
+            presenting: pendingUninstallTarget
+        ) { target in
+            Button(
+                L10n.t(
+                    zhHans: "移入废纸篓并卸载",
+                    zhHant: "移入垃圾桶並解除安裝",
+                    en: "Move Copy to Trash",
+                    ru: "Переместить копию в Корзину",
+                    lang
+                ),
+                role: .destructive
+            ) {
+                pendingUninstallTarget = nil
+                appModel.uninstallRuntimeCopy(for: target)
+            }
+            Button(L10n.t("取消", "Cancel", lang), role: .cancel) {
+                pendingUninstallTarget = nil
+            }
+        } message: { target in
+            Text(L10n.t(
+                zhHans: "仅将隔离副本 ~/Library/Application Support/Antigravity Pilot/Runtime/\(target.runtimeBundleName) 移入系统废纸篓。\n\n原版 \(target.sourceAppPath)、账号登录态、历史记录以及 Pilot 配置与监控功能均不受影响。如副本正在运行，将先优雅退出。",
+                zhHant: "僅將隔離副本 ~/Library/Application Support/Antigravity Pilot/Runtime/\(target.runtimeBundleName) 移入系統垃圾桶。\n\n原版 \(target.sourceAppPath)、帳號登入狀態、歷史紀錄以及 Pilot 設定與監控功能均不受影響。如副本正在執行，將先優雅結束。",
+                en: "Only moves the isolated copy ~/Library/Application Support/Antigravity Pilot/Runtime/\(target.runtimeBundleName) to Trash.\n\nOriginal \(target.sourceAppPath), sign-in sessions, history, and Pilot settings/monitoring stay completely untouched. If the copy is running, it will be quit gracefully first.",
+                ru: "В Корзину будет перемещена только изолированная копия ~/Library/Application Support/Antigravity Pilot/Runtime/\(target.runtimeBundleName).\n\nОригинальное приложение \(target.sourceAppPath), сессии, история и настройки Pilot останутся нетронутыми. Если копия запущена, она будет аккуратно закрыта.",
+                lang
+            ))
         }
         .onDisappear {
             usernameSaveTask?.cancel()
@@ -185,6 +221,9 @@ struct ProxyConfigView: View {
         .onChange(of: appModel.config.runtimeIconStyle) { _ in
             appModel.refreshRuntimeStatus()
         }
+        .onChange(of: appModel.config.geminiRuntimeIconStyle) { _ in
+            appModel.refreshRuntimeStatus()
+        }
         .onChange(of: antigravityUpdateStore.state) { newState in
             if case .failed = newState {
                 activeAntigravityPopover = .error
@@ -205,83 +244,375 @@ struct ProxyConfigView: View {
                 activeAntigravityPopover = .upToDateNeedsRebuild
             }
         }
+        .onChange(of: appModel.isWorking) { working in
+            if working {
+                if lockedIdleButtonTitle == nil {
+                    lockedIdleButtonTitle = idlePrimaryButtonTitle
+                }
+            } else {
+                lockedIdleButtonTitle = nil
+            }
+        }
+    }
+
+    private var shouldShowOriginalRunningWarning: Bool {
+        guard !originalRunningInstances.isEmpty else { return false }
+        if appModel.selectedTarget == .antigravity && appModel.isAntigravityNativeNoTunSupported {
+            return false
+        }
+        return true
+    }
+
+    private var topTargetAndWarningBar: some View {
+        HStack(alignment: .center, spacing: 8) {
+            targetSwitcherControl
+                .fixedSize(horizontal: true, vertical: false)
+                .layoutPriority(2)
+
+            Spacer(minLength: 4)
+
+            if shouldShowOriginalRunningWarning {
+                compactRunningWarningPill
+                    .layoutPriority(1)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private var targetSwitcherControl: some View {
+        HStack(spacing: 2) {
+            ForEach(ProxyTargetApp.allCases) { target in
+                let isSelected = appModel.selectedTarget == target
+                Button {
+                    if !isSelected {
+                        withAnimation(.easeOut(duration: 0.14)) {
+                            appModel.selectTarget(target)
+                        }
+                    }
+                } label: {
+                    HStack(spacing: 5) {
+                        Image(nsImage: PilotIconCache.baked(
+                            appModel.originalAppIcon(for: target),
+                            key: "switcher-\(target.rawValue)",
+                            side: 15,
+                            cornerRadius: 3.5,
+                            shadowBlur: 1.5,
+                            shadowYOffset: 0.5,
+                            shadowAlpha: 0.12
+                        ))
+                        .frame(width: 15 + PilotIconCache.margin * 2, height: 15 + PilotIconCache.margin * 2)
+                        .padding(-PilotIconCache.margin)
+
+                        Text(target.displayName)
+                            .font(.caption.weight(isSelected ? .semibold : .medium))
+                            .foregroundStyle(isSelected ? .primary : .secondary)
+                            .lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: false)
+                    }
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 4)
+                    .background(
+                        RoundedRectangle(cornerRadius: 7, style: .continuous)
+                            .fill(isSelected ? targetSwitcherSelectedFill : Color.clear)
+                            .shadow(
+                                color: Color.black.opacity(isSelected ? 0.12 : 0),
+                                radius: 1,
+                                x: 0,
+                                y: 0.5
+                            )
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 7, style: .continuous)
+                            .strokeBorder(
+                                isSelected ? Color.primary.opacity(colorScheme == .dark ? 0.16 : 0.10) : Color.clear,
+                                lineWidth: 0.75
+                            )
+                    )
+                    .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+                }
+                .buttonStyle(.plain)
+                .disabled(isBusy)
+                .accessibilityAddTraits(isSelected ? .isSelected : [])
+            }
+        }
+        .padding(2.5)
+        .background(
+            RoundedRectangle(cornerRadius: 9, style: .continuous)
+                .fill(Color.primary.opacity(colorScheme == .dark ? 0.11 : 0.065))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 9, style: .continuous)
+                .strokeBorder(Color.primary.opacity(colorScheme == .dark ? 0.14 : 0.08), lineWidth: 0.75)
+        )
+    }
+
+    private var targetSwitcherSelectedFill: Color {
+        colorScheme == .dark ? Color(NSColor.controlBackgroundColor) : Color.white
+    }
+
+    private var compactRunningWarningPill: some View {
+        let sep = (lang.resolved == .zhHans || lang.resolved == .zhHant) ? "、" : ", "
+        let pidList = originalRunningInstances
+            .map { "PID \($0.id)" }
+            .joined(separator: sep)
+        let targetName = appModel.selectedTarget.displayName
+        let fullWarning = L10n.t(
+            zhHans: "检测到原版 \(targetName) 正在运行（未走代理）· \(pidList)",
+            zhHant: "偵測到原版 \(targetName) 正在執行（未走代理）· \(pidList)",
+            en: "Original \(targetName) Is Running (No Proxy) · \(pidList)",
+            ru: "Запущен оригинальный \(targetName) (без прокси) · \(pidList)",
+            lang
+        )
+        let compactWarning = L10n.t(
+            zhHans: "原版 \(targetName) 运行中（未走代理）",
+            zhHant: "原版 \(targetName) 執行中（未走代理）",
+            en: "Original \(targetName) Running (No Proxy)",
+            ru: "Запущен оригинал \(targetName) (без прокси)",
+            lang
+        )
+        return HStack(spacing: 5) {
+            Image(systemName: "exclamationmark.triangle.fill")
+                .font(.caption2)
+                .foregroundStyle(.orange)
+                .fixedSize()
+
+            Text(compactWarning)
+                .font(.caption.weight(.medium))
+                .foregroundStyle(.primary.opacity(0.9))
+                .lineLimit(1)
+                .truncationMode(.tail)
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 4.5)
+        .background(
+            Capsule()
+                .fill(Color.orange.opacity(colorScheme == .dark ? 0.16 : 0.10))
+        )
+        .overlay(
+            Capsule()
+                .strokeBorder(Color.orange.opacity(colorScheme == .dark ? 0.36 : 0.28), lineWidth: 0.75)
+        )
+        .help(fullWarning)
+    }
+
+    private var heroRuntimeTitle: String {
+        switch appModel.selectedTarget {
+        case .antigravity:
+            return L10n.t(
+                zhHans: "Antigravity Pilot 副本",
+                zhHant: "Antigravity Pilot 副本",
+                en: "Antigravity Pilot",
+                ru: "Antigravity Pilot",
+                lang
+            )
+        case .gemini:
+            return L10n.t(
+                zhHans: "Gemini Pilot 副本",
+                zhHant: "Gemini Pilot 副本",
+                en: "Gemini Pilot",
+                ru: "Gemini Pilot",
+                lang
+            )
+        }
+    }
+
+    private var showAntigravityNativeNoTunFooter: Bool {
+        appModel.selectedTarget == .antigravity
+            && !appModel.antigravitySourceVersion.isEmpty
+            && appModel.isAntigravityNativeNoTunSupported
     }
 
     private var heroLaunchCard: some View {
-        PilotCard(padding: 12, accentTint: heroAccentTint) {
-            VStack(alignment: .leading, spacing: 9) {
-                HStack(spacing: 12) {
+        PilotCard(padding: 10, accentTint: heroAccentTint) {
+            VStack(alignment: .leading, spacing: 7) {
+                HStack(spacing: 10) {
                     Image(nsImage: PilotIconCache.baked(
                         appModel.previewIcon,
-                        key: "preview-\(appModel.config.runtimeIconStyle.rawValue)",
-                        side: 44,
-                        cornerRadius: 10,
-                        shadowBlur: 6,
-                        shadowYOffset: 2,
+                        key: "preview-\(appModel.selectedTarget.rawValue)-\(appModel.activeIconStyle.rawValue)",
+                        side: 42,
+                        cornerRadius: 9.5,
+                        shadowBlur: 5,
+                        shadowYOffset: 1.5,
                         shadowAlpha: 0.14
                     ))
-                    .frame(width: 44 + PilotIconCache.margin * 2, height: 44 + PilotIconCache.margin * 2)
+                    .frame(width: 42 + PilotIconCache.margin * 2, height: 42 + PilotIconCache.margin * 2)
                     .padding(-PilotIconCache.margin)
-                    .id(appModel.config.runtimeIconStyle)
-                    .animation(.easeInOut(duration: 0.15), value: appModel.config.runtimeIconStyle)
+                    .id("\(appModel.selectedTarget.rawValue)-\(appModel.activeIconStyle.rawValue)")
+                    .animation(.easeInOut(duration: 0.15), value: "\(appModel.selectedTarget.rawValue)-\(appModel.activeIconStyle.rawValue)")
 
-                    VStack(alignment: .leading, spacing: 3) {
-                        HStack(spacing: 8) {
-                            Text(L10n.t("Antigravity Pilot 代理副本", "Antigravity Pilot Runtime", lang))
+                    VStack(alignment: .leading, spacing: 2.5) {
+                        HStack(spacing: 6) {
+                            Text(heroRuntimeTitle)
                                 .font(.headline.weight(.semibold))
+                                .lineLimit(1)
+                                .truncationMode(.tail)
+                                .minimumScaleFactor(0.9)
                             PilotStatusPill(
                                 text: appModel.hotUpdateStatus.pillTitle(lang),
                                 color: hotUpdatePillColor,
                                 showDot: false,
                                 systemImage: appModel.canHotUpdate ? "bolt.fill" : "shippingbox"
                             )
-                            .help(appModel.hotUpdateStatus.detailReason(lang))
+                            .fixedSize(horizontal: true, vertical: false)
+                            .help(appModel.hotUpdateStatus.detailReason(lang, target: appModel.selectedTarget))
                         }
-                        HStack(spacing: 6) {
-                            Text(appModel.runtimeSummary)
-                                .font(.caption)
-                                .foregroundStyle(runtimeSummaryColor)
-                                .lineLimit(1)
-                                .truncationMode(.tail)
+                        if appModel.isWorking {
+                            HStack(spacing: 6) {
+                                Circle()
+                                    .fill(Color.accentColor)
+                                    .frame(width: 6, height: 6)
+                                    .fixedSize()
+                                Text(appModel.status)
+                                    .font(.caption.weight(.medium))
+                                    .foregroundStyle(Color.accentColor)
+                                    .lineLimit(1)
+                                    .truncationMode(.tail)
+                            }
+                        } else {
+                            HStack(spacing: 5) {
+                                Text(appModel.runtimeSummary)
+                                    .font(.caption)
+                                    .foregroundStyle(runtimeSummaryColor)
+                                    .lineLimit(1)
+                                    .truncationMode(.tail)
 
-                            antigravityCheckButton
+                                if appModel.selectedTarget == .antigravity {
+                                    antigravityCheckButton
+                                }
 
-                            if appModel.runtimeStatusKind != .missingSource {
-                                Text("·")
-                                    .font(.caption2)
-                                    .foregroundStyle(.tertiary)
-                                heroSigningBadge
+                                if appModel.runtimeStatusKind != .missingSource {
+                                    Text("·")
+                                        .font(.caption2)
+                                        .foregroundStyle(.tertiary)
+                                        .fixedSize()
+                                    heroSigningBadge
+                                }
                             }
                         }
                     }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .layoutPriority(0)
 
-                    Spacer()
-
-                    Button {
-                        appModel.saveAndStart(
-                            forceRebuild: false,
-                            terminateRunningFirst: !appModel.runningInstances.isEmpty
-                        ) {
-                            onHideToMenuBar()
-                        }
-                    } label: {
-                        HStack(spacing: 6) {
-                            if appModel.isWorking {
-                                ProgressView()
-                                    .controlSize(.small)
-                            } else {
-                                Image(systemName: appModel.canHotUpdate ? "bolt.fill" : "play.fill")
-                                    .font(.caption.weight(.semibold))
+                    HStack(spacing: 6) {
+                        Button {
+                            lockedIdleButtonTitle = idlePrimaryButtonTitle
+                            appModel.saveAndStart(
+                                forceRebuild: false,
+                                terminateRunningFirst: !appModel.runningInstances.isEmpty
+                            ) {
+                                onHideToMenuBar()
                             }
-                            Text(primaryButtonTitle)
-                                .fontWeight(.semibold)
-                                .lineLimit(1)
+                        } label: {
+                            ZStack {
+                                HStack(spacing: 5) {
+                                    Image(systemName: appModel.canHotUpdate ? "bolt.fill" : "play.fill")
+                                        .font(.caption.weight(.semibold))
+                                    Text(lockedIdleButtonTitle ?? idlePrimaryButtonTitle)
+                                        .fontWeight(.semibold)
+                                        .lineLimit(1)
+                                }
+                                .opacity(appModel.isWorking ? 0 : 1)
+
+                                if appModel.isWorking {
+                                    HStack(spacing: 6) {
+                                        ProgressView()
+                                            .controlSize(.small)
+                                        Text(workingPrimaryButtonTitle)
+                                            .fontWeight(.semibold)
+                                            .lineLimit(1)
+                                    }
+                                }
+                            }
+                            .frame(minWidth: 108)
+                            .padding(.horizontal, 4)
                         }
-                        .padding(.horizontal, 4)
+                        .buttonStyle(.borderedProminent)
+                        .controlSize(.large)
+                        .fixedSize(horizontal: true, vertical: false)
+                        .disabled(isBusy)
+
+                        if appModel.hasInstalledRuntimeCopy {
+                            Menu {
+                                Button {
+                                    appModel.revealRuntimeCopyInFinder()
+                                } label: {
+                                    Label(
+                                        L10n.t(
+                                            zhHans: "在 Finder 中显示副本",
+                                            zhHant: "在 Finder 中顯示副本",
+                                            en: "Reveal Copy in Finder",
+                                            ru: "Показать копию в Finder",
+                                            lang
+                                        ),
+                                        systemImage: "folder"
+                                    )
+                                }
+
+                                Button {
+                                    appModel.saveAndStart(
+                                        forceRebuild: true,
+                                        terminateRunningFirst: !appModel.runningInstances.isEmpty
+                                    ) {
+                                        onHideToMenuBar()
+                                    }
+                                } label: {
+                                    Label(
+                                        L10n.t(
+                                            zhHans: "强制完整重建副本",
+                                            zhHant: "強制完整重建副本",
+                                            en: "Force Full Rebuild",
+                                            ru: "Полная пересборка копии",
+                                            lang
+                                        ),
+                                        systemImage: "arrow.triangle.2.circlepath"
+                                    )
+                                }
+
+                                Divider()
+
+                                Button(role: .destructive) {
+                                    pendingUninstallTarget = appModel.selectedTarget
+                                } label: {
+                                    Label(
+                                        L10n.t(
+                                            zhHans: "卸载代理副本…",
+                                            zhHant: "解除安裝代理副本…",
+                                            en: "Uninstall Copy…",
+                                            ru: "Удалить копию…",
+                                            lang
+                                        ),
+                                        systemImage: "trash"
+                                    )
+                                }
+                            } label: {
+                                Image(systemName: "ellipsis")
+                                    .font(.system(size: 13, weight: .semibold))
+                                    .foregroundStyle(.secondary)
+                                    .frame(width: 28, height: 28)
+                                    .background(
+                                        RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                            .fill(Color.primary.opacity(colorScheme == .dark ? 0.09 : 0.055))
+                                    )
+                                    .overlay(
+                                        RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                            .strokeBorder(Color.primary.opacity(colorScheme == .dark ? 0.16 : 0.11), lineWidth: 0.75)
+                                    )
+                            }
+                            .menuStyle(.borderlessButton)
+                            .menuIndicator(.hidden)
+                            .fixedSize()
+                            .disabled(isBusy)
+                            .help(L10n.t(
+                                zhHans: "副本操作（显示 / 强制重建 / 卸载副本）",
+                                zhHant: "副本操作（顯示 / 強制重建 / 解除安裝副本）",
+                                en: "Copy actions (Reveal / Force Rebuild / Uninstall Copy)",
+                                ru: "Действия с копией (Finder / Пересборка / Удаление)",
+                                lang
+                            ))
+                        }
                     }
-                    .buttonStyle(.borderedProminent)
-                    .controlSize(.large)
-                    .disabled(isBusy)
+                    .fixedSize(horizontal: true, vertical: false)
+                    .layoutPriority(2)
                 }
 
                 Divider()
@@ -323,13 +654,287 @@ struct ProxyConfigView: View {
                         }
                     }
                 }
+
+                if showAntigravityNativeNoTunFooter {
+                    antigravityNativeNoTunFooterStrip
+                }
             }
         }
     }
 
+    private var uninstallAlertTitle: String {
+        let name = pendingUninstallTarget?.displayName ?? appModel.selectedTarget.displayName
+        return L10n.t(
+            zhHans: "卸载 \(name) 代理副本？",
+            zhHant: "解除安裝 \(name) 代理副本？",
+            en: "Uninstall \(name) Runtime Copy?",
+            ru: "Удалить копию \(name)?",
+            lang
+        )
+    }
+
+    private var antigravityNativeNoTunFooterStrip: some View {
+        let ver = appModel.antigravitySourceVersion
+        return HStack(spacing: 7) {
+            Button {
+                showNativeNoTunInfoPopover.toggle()
+            } label: {
+                HStack(spacing: 6) {
+                    Image(systemName: "info.circle.fill")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(
+                            (showNativeNoTunInfoPopover || isHoveringNativeNoTunInfo)
+                                ? Color.accentColor
+                                : Color.accentColor.opacity(0.92)
+                        )
+                        .scaleEffect(isHoveringNativeNoTunInfo ? 1.08 : 1.0)
+                        .animation(.easeOut(duration: 0.12), value: isHoveringNativeNoTunInfo)
+                        .fixedSize()
+
+                    Text(L10n.t(
+                        zhHans: "Antigravity \(ver) 已原生支持不开 TUN 走系统代理",
+                        zhHant: "Antigravity \(ver) 已原生支援不開 TUN 走系統代理",
+                        en: "Antigravity \(ver) natively supports system proxy without TUN",
+                        ru: "Antigravity \(ver) нативно работает с системным прокси без TUN",
+                        lang
+                    ))
+                    .font(.caption2.weight(.medium))
+                    .foregroundStyle(.primary.opacity(isHoveringNativeNoTunInfo ? 1.0 : 0.88))
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                }
+                .padding(.vertical, 1)
+                .padding(.horizontal, 3)
+                .background(
+                    RoundedRectangle(cornerRadius: 5, style: .continuous)
+                        .fill(
+                            (showNativeNoTunInfoPopover || isHoveringNativeNoTunInfo)
+                                ? Color.accentColor.opacity(colorScheme == .dark ? 0.18 : 0.12)
+                                : Color.clear
+                        )
+                )
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .onHover { hovering in
+                isHoveringNativeNoTunInfo = hovering
+            }
+            .help(L10n.t(
+                zhHans: "点击查看原生免 TUN 说明与继续使用 Pilot 的适用场景",
+                zhHant: "點擊查看原生免 TUN 說明與繼續使用 Pilot 的適用場景",
+                en: "Click to learn why native proxy is supported and when to keep using Pilot",
+                ru: "Нажмите, чтобы узнать подробности о нативном прокси и сценариях Pilot",
+                lang
+            ))
+            .popover(isPresented: $showNativeNoTunInfoPopover, arrowEdge: .bottom) {
+                antigravityNativeNoTunInfoPopover
+            }
+
+            Spacer(minLength: 4)
+
+            Button {
+                showNativeNoTunInfoPopover = false
+                withAnimation(.easeOut(duration: 0.14)) {
+                    appModel.selectTarget(.gemini)
+                }
+            } label: {
+                HStack(spacing: 3) {
+                    Text(L10n.t(
+                        zhHans: "切去 Gemini",
+                        zhHant: "切去 Gemini",
+                        en: "Switch to Gemini",
+                        ru: "К Gemini",
+                        lang
+                    ))
+                    .font(.caption2.weight(.semibold))
+                    .lineLimit(1)
+                    Image(systemName: "arrow.right")
+                        .font(.system(size: 8.5, weight: .bold))
+                }
+                .foregroundStyle(Color.accentColor)
+                .padding(.horizontal, 7)
+                .padding(.vertical, 2.5)
+                .background(
+                    RoundedRectangle(cornerRadius: 5, style: .continuous)
+                        .fill(Color.accentColor.opacity(0.13))
+                )
+            }
+            .buttonStyle(.plain)
+            .fixedSize(horizontal: true, vertical: false)
+            .disabled(isBusy)
+        }
+        .padding(.horizontal, 9)
+        .padding(.vertical, 5)
+        .background(
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .fill(Color.accentColor.opacity(colorScheme == .dark ? 0.12 : 0.075))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .strokeBorder(Color.accentColor.opacity(colorScheme == .dark ? 0.28 : 0.20), lineWidth: 0.75)
+        )
+    }
+
+    private var antigravityNativeNoTunInfoPopover: some View {
+        let ver = appModel.antigravitySourceVersion
+        return VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 7) {
+                Image(systemName: "info.circle.fill")
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle(Color.accentColor)
+                Text(L10n.t(
+                    zhHans: "Antigravity \(ver) 原生免 TUN 说明",
+                    zhHant: "Antigravity \(ver) 原生免 TUN 說明",
+                    en: "Antigravity \(ver) Native Proxy Notice",
+                    ru: "Нативный прокси в Antigravity \(ver)",
+                    lang
+                ))
+                .font(.subheadline.weight(.semibold))
+            }
+
+            Text(L10n.t(
+                zhHans: "自 Antigravity 2.39.0 起，官方已原生支持直接跟随 macOS 系统代理。如果只需要「不开 TUN 连网」，直接运行原版 Antigravity 即可，无需必须通过代理副本启动。",
+                zhHant: "自 Antigravity 2.39.0 起，官方已原生支援直接跟隨 macOS 系統代理。若只需要「不開 TUN 連網」，直接執行原版 Antigravity 即可，無需必須透過代理副本啟動。",
+                en: "Starting with Antigravity 2.39.0, the official app natively follows the macOS system proxy. If you only need TUN-free connectivity, you can run the original Antigravity directly without a proxied runtime copy.",
+                ru: "Начиная с Antigravity 2.39.0, приложение нативно использует системный прокси macOS. Если нужен только доступ без TUN, можно запускать оригинальный Antigravity без прокси-копии.",
+                lang
+            ))
+            .font(.caption)
+            .foregroundStyle(.secondary)
+            .fixedSize(horizontal: false, vertical: true)
+
+            VStack(alignment: .leading, spacing: 6) {
+                Text(L10n.t(
+                    zhHans: "如果你仍有以下需求，可继续使用 Antigravity Pilot：",
+                    zhHant: "若你仍有以下需求，可繼續使用 Antigravity Pilot：",
+                    en: "Keep using Antigravity Pilot if you still need:",
+                    ru: "Продолжайте использовать Antigravity Pilot, если вам нужны:",
+                    lang
+                ))
+                .font(.caption.weight(.semibold))
+
+                nativeNoTunBullet(
+                    title: L10n.t(
+                        zhHans: "独立手动代理 / 多套方案",
+                        zhHant: "獨立手動代理 / 多套方案",
+                        en: "Independent manual proxy & profiles",
+                        ru: "Отдельный ручной прокси и профили",
+                        lang
+                    ),
+                    detail: L10n.t(
+                        zhHans: "不改动系统全局代理，支持独立 SOCKS5 端口、RFC 1929 账密与自定义 NO_PROXY。",
+                        zhHant: "不改動系統全域代理，支援獨立 SOCKS5 連接埠、RFC 1929 帳密與自訂 NO_PROXY。",
+                        en: "Custom SOCKS5 ports, RFC 1929 auth, and NO_PROXY rules without changing system proxy.",
+                        ru: "Свой SOCKS5-порт, авторизация RFC 1929 и NO_PROXY без изменения системного прокси.",
+                        lang
+                    )
+                )
+                nativeNoTunBullet(
+                    title: L10n.t(
+                        zhHans: "菜单栏实时监控 & 长任务防休眠",
+                        zhHant: "選單列即時監控 & 長任務防休眠",
+                        en: "Menu bar live metrics & sleep guard",
+                        ru: "Индикаторы в строке меню и защита от сна",
+                        lang
+                    ),
+                    detail: L10n.t(
+                        zhHans: "常驻显示上下文 / 5h & 7d 配额，Agent 运行期间自动阻止系统休眠（允许息屏）。",
+                        zhHant: "常駐顯示上下文 / 5h & 7d 配額，Agent 執行期間自動阻止系統休眠（允許息屏）。",
+                        en: "Always-on context & 5h/7d quota stats with automatic idle-sleep prevention while running.",
+                        ru: "Контекст и квоты 5h/7d в строке меню + защита от сна во время работы агента.",
+                        lang
+                    )
+                )
+                nativeNoTunBullet(
+                    title: L10n.t(
+                        zhHans: "原生系统通知与账单看板",
+                        zhHant: "原生系統通知與帳單看板",
+                        en: "Native notifications & usage billing",
+                        ru: "Уведомления macOS и учёт расходов",
+                        lang
+                    ),
+                    detail: L10n.t(
+                        zhHans: "任务完成/异常、等待审批、低配额/高上下文提醒，以及 0 Token 刷新的应用内看板。",
+                        zhHant: "任務完成/異常、等待審批、低配額/高上下文提醒，以及 0 Token 重新整理的應用內看板。",
+                        en: "Task/approval/quota/context alerts plus the 0-token in-app MCP dashboard.",
+                        ru: "Уведомления о задачах, квотах и контексте, а также встроенная панель MCP (0 токенов).",
+                        lang
+                    )
+                )
+                nativeNoTunBullet(
+                    title: L10n.t(
+                        zhHans: "独立 Dock 图标区分",
+                        zhHant: "獨立 Dock 圖示區分",
+                        en: "Distinct Dock icon styles",
+                        ru: "Отдельная иконка в Dock",
+                        lang
+                    ),
+                    detail: L10n.t(
+                        zhHans: "保留角标或 Pilot 猫咪图标样式以便区分。",
+                        zhHant: "保留角標或 Pilot 貓咪圖示樣式以便區分。",
+                        en: "Keep Badged or Pilot icon styling on the runtime copy.",
+                        ru: "Стиль со значком или иконкой Pilot для отличия от оригинала.",
+                        lang
+                    )
+                )
+            }
+            .padding(9)
+            .background(
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .fill(Color.primary.opacity(colorScheme == .dark ? 0.06 : 0.04))
+            )
+
+            HStack(spacing: 8) {
+                Text(L10n.t(
+                    zhHans: "仅用监控/通知时，可随时卸载代理副本，不影响原版应用。",
+                    zhHant: "僅用監控/通知時，可隨時解除安裝代理副本，不影響原版應用。",
+                    en: "If you only use monitoring/alerts, you can safely uninstall the copy anytime.",
+                    ru: "Если нужен только мониторинг, копию можно безопасно удалить в любой момент.",
+                    lang
+                ))
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+
+                if appModel.hasInstalledRuntimeCopy {
+                    Spacer(minLength: 4)
+                    Button {
+                        showNativeNoTunInfoPopover = false
+                        pendingUninstallTarget = .antigravity
+                    } label: {
+                        Text(L10n.t(
+                            zhHans: "去卸载副本",
+                            zhHant: "去解除安裝副本",
+                            en: "Uninstall Copy",
+                            ru: "Удалить копию",
+                            lang
+                        ))
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(Color.red)
+                    }
+                    .buttonStyle(.plain)
+                    .fixedSize()
+                }
+            }
+        }
+        .padding(14)
+        .frame(width: 390)
+    }
+
+    private func nativeNoTunBullet(title: String, detail: String) -> some View {
+        let sep = (lang.resolved == .zhHans || lang.resolved == .zhHant) ? "：" : ": "
+        return HStack(alignment: .top, spacing: 6) {
+            Text("•")
+                .font(.caption.weight(.bold))
+                .foregroundStyle(Color.accentColor)
+            (Text(title).font(.caption.weight(.semibold)) + Text(sep).font(.caption) + Text(detail).font(.caption).foregroundColor(.secondary))
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
     private var proxySettingsCard: some View {
-        PilotCard(padding: 12, fillHeight: true) {
-            VStack(alignment: .leading, spacing: 8) {
+        PilotCard(padding: 10, fillHeight: true) {
+            VStack(alignment: .leading, spacing: 7) {
                 HStack(spacing: 6) {
                     Label(L10n.t("核心代理配置", "Core Proxy Settings", lang), systemImage: "network")
                         .font(.subheadline.weight(.semibold))
@@ -1038,14 +1643,29 @@ struct ProxyConfigView: View {
     }
 
     private var iconStyleCard: some View {
-        PilotCard(padding: 12, fillHeight: true) {
-            VStack(alignment: .leading, spacing: 8) {
-                Label(L10n.t("应用图标样式", "App Icon Style", lang), systemImage: "app.badge")
-                    .font(.subheadline.weight(.semibold))
+        let target = appModel.selectedTarget
+        let activeStyle = appModel.activeIconStyle
+        let keyPrefix = target.rawValue
+        return PilotCard(padding: 10, fillHeight: true) {
+            VStack(alignment: .leading, spacing: 7) {
+                HStack(spacing: 6) {
+                    Label(L10n.t("应用图标样式", "App Icon Style", lang), systemImage: "app.badge")
+                        .font(.subheadline.weight(.semibold))
+                        .lineLimit(1)
+                    Spacer(minLength: 4)
+                    Text(target.displayName)
+                        .font(.system(size: 10, weight: .medium))
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 1.5)
+                        .background(Capsule().fill(Color.primary.opacity(0.06)))
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
+                }
 
-                VStack(spacing: 6) {
+                VStack(spacing: 5) {
                     iconPreviewRow(
-                        cacheKey: "option-badged",
+                        cacheKey: "\(keyPrefix)-option-badged",
                         title: L10n.t(
                             zhHans: "角标",
                             zhHant: "角標",
@@ -1067,14 +1687,14 @@ struct ProxyConfigView: View {
                             ru: "Не путается с другими",
                             lang
                         ),
-                        image: appModel.badgedRuntimeIcon,
-                        selected: appModel.config.runtimeIconStyle == .originalWithBadge
+                        image: appModel.badgedRuntimeIcon(for: target),
+                        selected: activeStyle == .originalWithBadge
                     ) {
-                        appModel.config.runtimeIconStyle = .originalWithBadge
+                        appModel.activeIconStyle = .originalWithBadge
                     }
 
                     iconPreviewRow(
-                        cacheKey: "option-original",
+                        cacheKey: "\(keyPrefix)-option-original",
                         title: L10n.t(
                             zhHans: "原版",
                             zhHant: "原版",
@@ -1082,33 +1702,49 @@ struct ProxyConfigView: View {
                             ru: "Оригинал",
                             lang
                         ),
-                        caption: L10n.t(
-                            zhHans: "保持官方原汁原味",
-                            zhHant: "保持官方原汁原味",
-                            en: "Classic Antigravity look",
-                            ru: "Классический вид",
-                            lang
-                        ),
-                        image: appModel.originalAppIcon,
-                        selected: appModel.config.runtimeIconStyle == .original
+                        caption: target == .gemini
+                            ? L10n.t(
+                                zhHans: "保持 Gemini 原汁原味",
+                                zhHant: "保持 Gemini 原汁原味",
+                                en: "Classic Gemini look",
+                                ru: "Классический вид Gemini",
+                                lang
+                            )
+                            : L10n.t(
+                                zhHans: "保持官方原汁原味",
+                                zhHant: "保持官方原汁原味",
+                                en: "Classic Antigravity look",
+                                ru: "Классический вид",
+                                lang
+                            ),
+                        image: appModel.originalAppIcon(for: target),
+                        selected: activeStyle == .original
                     ) {
-                        appModel.config.runtimeIconStyle = .original
+                        appModel.activeIconStyle = .original
                     }
 
                     iconPreviewRow(
-                        cacheKey: "option-pilot-cat",
-                        title: "Pilot",
-                        caption: L10n.t(
-                            zhHans: "与 Pilot 同款图标",
-                            zhHant: "與 Pilot 同款圖示",
-                            en: "Same icon as Pilot",
-                            ru: "Как значок Pilot",
-                            lang
-                        ),
-                        image: appModel.pilotAppIcon,
-                        selected: appModel.config.runtimeIconStyle == .pilotCat
+                        cacheKey: "\(keyPrefix)-option-pilot-cat",
+                        title: target == .gemini ? "Gemini Pilot" : "Pilot",
+                        caption: target == .gemini
+                            ? L10n.t(
+                                zhHans: "彩虹抱星猫",
+                                zhHant: "彩虹抱星貓",
+                                en: "Star-holding Pilot cat",
+                                ru: "Кот со звездой Gemini",
+                                lang
+                            )
+                            : L10n.t(
+                                zhHans: "与 Pilot 同款图标",
+                                zhHant: "與 Pilot 同款圖示",
+                                en: "Same icon as Pilot",
+                                ru: "Как значок Pilot",
+                                lang
+                            ),
+                        image: appModel.pilotRuntimeIcon(for: target),
+                        selected: activeStyle == .pilotCat
                     ) {
-                        appModel.config.runtimeIconStyle = .pilotCat
+                        appModel.activeIconStyle = .pilotCat
                     }
                 }
 
@@ -1186,7 +1822,7 @@ struct ProxyConfigView: View {
                     .foregroundStyle(selected ? Color.accentColor : Color.secondary.opacity(0.35))
             }
             .padding(.horizontal, 8)
-            .padding(.vertical, 5.5)
+            .padding(.vertical, 4.5)
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(
                 RoundedRectangle(cornerRadius: 9, style: .continuous)
@@ -1201,52 +1837,144 @@ struct ProxyConfigView: View {
         .buttonStyle(.plain)
     }
 
+    @ViewBuilder
     private var quickActionsStrip: some View {
-        PilotCard(padding: 10) {
+        if appModel.selectedTarget == .gemini {
+            geminiEngineInfoStrip
+        } else {
+            PilotCard(padding: 8.5) {
+                HStack(spacing: 10) {
+                    HStack(spacing: 8) {
+                        Image(systemName: "puzzlepiece.extension.fill")
+                            .font(.callout)
+                            .foregroundStyle(.purple)
+                            .frame(width: 26, height: 26)
+                            .background(Color.purple.opacity(0.14))
+                            .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text(L10n.t("Antigravity 应用内看板", "In-App Dashboard Plugin", lang))
+                                .font(.callout.weight(.medium))
+                                .lineLimit(1)
+                            Text(pluginSummaryText)
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                        }
+                    }
+
+                    Spacer(minLength: 6)
+
+                    if case .notInstalled = appModel.mcpPluginStatus {
+                        Button(L10n.t("一键安装", "Install", lang)) {
+                            appModel.installOrUpdateMcpPlugin()
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .controlSize(.small)
+                        .fixedSize(horizontal: true, vertical: false)
+                        .disabled(appModel.isUpdatingMcpPlugin || isBusy)
+                    } else {
+                        Button {
+                            onOpenTab(.plugin)
+                        } label: {
+                            HStack(spacing: 3) {
+                                Text(L10n.t(zhHans: "管理", zhHant: "管理", en: "Manage", ru: "Настроить", lang))
+                                    .font(.caption.weight(.medium))
+                                    .lineLimit(1)
+                                Image(systemName: "chevron.right")
+                                    .font(.system(size: 9, weight: .semibold))
+                                    .opacity(0.75)
+                            }
+                        }
+                        .buttonStyle(PilotSubtleButtonStyle(size: .regular))
+                        .fixedSize()
+                    }
+                }
+            }
+        }
+    }
+
+    private var geminiEngineInfoStrip: some View {
+        PilotCard(padding: 8.5) {
             HStack(spacing: 10) {
                 HStack(spacing: 8) {
-                    Image(systemName: "puzzlepiece.extension.fill")
+                    Image(systemName: "sparkles")
                         .font(.callout)
-                        .foregroundStyle(.purple)
-                        .frame(width: 28, height: 28)
-                        .background(Color.purple.opacity(0.14))
+                        .foregroundStyle(Color.accentColor)
+                        .frame(width: 26, height: 26)
+                        .background(Color.accentColor.opacity(0.14))
                         .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
 
                     VStack(alignment: .leading, spacing: 1) {
-                        Text(L10n.t("Antigravity 应用内看板", "In-App Dashboard Plugin", lang))
-                            .font(.callout.weight(.medium))
-                            .lineLimit(1)
-                        Text(pluginSummaryText)
-                            .font(.caption2)
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
+                        Text(L10n.t(
+                            zhHans: "Gemini 免 TUN 代理引擎 · 零侵入用户态",
+                            zhHant: "Gemini 免 TUN 代理引擎 · 零侵入使用者空間",
+                            en: "Gemini TUN-Free Engine · Zero-Intrusion User-Space",
+                            ru: "Движок Gemini без TUN · Пользовательский режим",
+                            lang
+                        ))
+                        .font(.callout.weight(.medium))
+                        .lineLimit(1)
+
+                        Text(L10n.t(
+                            zhHans: "通过 Network.framework 进程级 SOCKS5 上下文注入（零改动原版 / 免 Root）",
+                            zhHant: "透過 Network.framework 程序級 SOCKS5 上下文注入（零改動原版 / 免 Root）",
+                            en: "Process-wide Network.framework SOCKS5 context injection (source untouched, zero root)",
+                            ru: "Инъекция контекста SOCKS5 в Network.framework (оригинал не изменён, без Root)",
+                            lang
+                        ))
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
                     }
                 }
 
                 Spacer(minLength: 6)
 
-                if case .notInstalled = appModel.mcpPluginStatus {
-                    Button(L10n.t("一键安装", "Install", lang)) {
-                        appModel.installOrUpdateMcpPlugin()
+                Button {
+                    showGeminiEnginePopover.toggle()
+                } label: {
+                    HStack(spacing: 3) {
+                        Text(L10n.t(zhHans: "说明", zhHant: "說明", en: "Info", ru: "Инфо", lang))
+                            .font(.caption.weight(.medium))
+                            .lineLimit(1)
+                        Image(systemName: "chevron.right")
+                            .font(.system(size: 9, weight: .semibold))
+                            .opacity(0.75)
                     }
-                    .buttonStyle(.borderedProminent)
-                    .controlSize(.small)
-                    .disabled(appModel.isUpdatingMcpPlugin || isBusy)
-                } else {
-                    Button {
-                        onOpenTab(.plugin)
-                    } label: {
-                        HStack(spacing: 3) {
-                            Text(L10n.t(zhHans: "管理", zhHant: "管理", en: "Manage", ru: "Настроить", lang))
-                                .font(.caption.weight(.medium))
-                                .lineLimit(1)
-                            Image(systemName: "chevron.right")
-                                .font(.system(size: 9, weight: .semibold))
-                                .opacity(0.75)
-                        }
+                }
+                .buttonStyle(PilotSubtleButtonStyle(size: .regular))
+                .fixedSize()
+                .popover(isPresented: $showGeminiEnginePopover, arrowEdge: .top) {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Label(
+                            L10n.t(
+                                zhHans: "Gemini 非侵入免 TUN 代理说明",
+                                zhHant: "Gemini 非侵入免 TUN 代理說明",
+                                en: "Gemini Zero-Intrusion Proxy Details",
+                                ru: "О прокси Gemini без TUN",
+                                lang
+                            ),
+                            systemImage: "sparkles"
+                        )
+                        .font(.callout.weight(.semibold))
+
+                        Divider()
+
+                        Text(L10n.t(
+                            zhHans: "• 原版 /Applications/Gemini.app 保持 100% 只读不修改，也不触碰原版 TCC 或钥匙串条目。\n• 隔离副本构建在用户空间 ~/Library/Application Support/Antigravity Pilot/Runtime/Gemini-Pilot.app。\n• 通过 macOS 14+ 官方 Network.framework 默认隐私上下文（NW_DEFAULT_PRIVACY_CONTEXT）为整个 Gemini 进程注入 SOCKS5 代理，并配合 POSIX 钩子覆盖底层套接字，无需管理员权限或 TUN 模式。",
+                            zhHant: "• 原版 /Applications/Gemini.app 保持 100% 唯讀不修改，也不觸碰原版 TCC 或鑰匙圈項目。\n• 隔離副本建置於使用者空間 ~/Library/Application Support/Antigravity Pilot/Runtime/Gemini-Pilot.app。\n• 透過 macOS 14+ 官方 Network.framework 預設隱私上下文為整個 Gemini 程序注入 SOCKS5 代理，無需管理員權限或 TUN 模式。",
+                            en: "• /Applications/Gemini.app stays 100% read-only; original TCC and Keychain entries are never touched.\n• Isolated copy lives under ~/Library/Application Support/Antigravity Pilot/Runtime/Gemini-Pilot.app.\n• Injects SOCKS5 via macOS 14+ Network.framework default privacy context + POSIX connect hook with zero root privileges or TUN mode.",
+                            ru: "• Оригинальный /Applications/Gemini.app не изменяется; записи TCC и Keychain не затрагиваются.\n• Изолированная копия хранится в ~/Library/Application Support/Antigravity Pilot/Runtime/Gemini-Pilot.app.\n• Прокси SOCKS5 внедряется через Network.framework (NW_DEFAULT_PRIVACY_CONTEXT) и POSIX-хук без прав root и режима TUN.",
+                            lang
+                        ))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
                     }
-                    .buttonStyle(PilotSubtleButtonStyle(size: .regular))
-                    .fixedSize()
+                    .padding(13)
+                    .frame(width: 320)
                 }
             }
         }
@@ -1258,7 +1986,7 @@ struct ProxyConfigView: View {
 
     private var needsRebuildForSigning: Bool {
         isPersistentSigningEnabledAndReady
-            && FileManager.default.fileExists(atPath: appModel.support.runtimeApp.path)
+            && FileManager.default.fileExists(atPath: appModel.support.runtimeApp(for: appModel.selectedTarget).path)
             && (appModel.runtimeBundleIsAdHoc || appModel.hotUpdateStatus == .signingIdentityChanged)
     }
 
@@ -1422,54 +2150,6 @@ struct ProxyConfigView: View {
         }
     }
 
-    private var runningConflictBanner: some View {
-        let sep = (lang.resolved == .zhHans || lang.resolved == .zhHant) ? "、" : ", "
-        let pidList = originalRunningInstances
-            .map { "PID \($0.id)" }
-            .joined(separator: sep)
-        return PilotCard(padding: 9, accentTint: .orange) {
-            HStack(alignment: .center, spacing: 8) {
-                Image(systemName: "exclamationmark.triangle.fill")
-                    .foregroundStyle(.orange)
-                HStack(spacing: 6) {
-                    Text(L10n.t(
-                        zhHans: "检测到原版 Antigravity 正在运行（未走代理）",
-                        zhHant: "偵測到原版 Antigravity 正在執行（未走代理）",
-                        en: "Original Antigravity Is Running (No Proxy)",
-                        ru: "Запущен оригинальный Antigravity (без прокси)",
-                        lang
-                    ))
-                    .font(.callout.weight(.semibold))
-                    .fixedSize(horizontal: true, vertical: false)
-                    Text("·")
-                        .font(.caption)
-                        .foregroundStyle(.tertiary)
-                    Text(pidList)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                        .truncationMode(.tail)
-                }
-                Spacer(minLength: 8)
-                Button(L10n.t(
-                    zhHans: "退出原版并启动",
-                    zhHant: "結束原版並啟動",
-                    en: "Quit & Launch Pilot",
-                    ru: "Закрыть и запустить",
-                    lang
-                )) {
-                    appModel.saveAndStart(forceRebuild: false, terminateRunningFirst: true) {
-                        onHideToMenuBar()
-                    }
-                }
-                .controlSize(.small)
-                .buttonStyle(.borderedProminent)
-                .tint(.orange)
-                .disabled(isBusy)
-            }
-        }
-    }
-
     @ViewBuilder
     private var antigravityCheckButton: some View {
         HStack(spacing: 0) {
@@ -1623,8 +2303,9 @@ struct ProxyConfigView: View {
                 .controlSize(.small)
                 .buttonStyle(.bordered)
 
-                Button(primaryButtonTitle) {
+                Button(idlePrimaryButtonTitle) {
                     activeAntigravityPopover = nil
+                    lockedIdleButtonTitle = idlePrimaryButtonTitle
                     appModel.saveAndStart(
                         forceRebuild: false,
                         terminateRunningFirst: !appModel.runningInstances.isEmpty
@@ -1709,16 +2390,49 @@ struct ProxyConfigView: View {
         }
     }
 
-    private var primaryButtonTitle: String {
-        if appModel.isWorking { return appModel.status }
+    private var workingPrimaryButtonTitle: String {
+        L10n.t(
+            zhHans: "处理中…",
+            zhHant: "處理中…",
+            en: "Working…",
+            ru: "Обработка…",
+            lang
+        )
+    }
+
+    private var idlePrimaryButtonTitle: String {
         if !appModel.runningInstances.isEmpty {
             return appModel.canHotUpdate
-                ? L10n.t("退出旧进程并热重启", "Quit & Hot Restart", lang)
-                : L10n.t("退出旧进程并重建", "Quit & Rebuild", lang)
+                ? L10n.t(
+                    zhHans: "退出并热重启",
+                    zhHant: "結束並熱重啟",
+                    en: "Quit & Restart",
+                    ru: "Перезапуск",
+                    lang
+                )
+                : L10n.t(
+                    zhHans: "退出并重建",
+                    zhHant: "結束並重建",
+                    en: "Quit & Rebuild",
+                    ru: "Пересобрать",
+                    lang
+                )
         }
         return appModel.canHotUpdate
-            ? L10n.t("保存并极速启动", "Save & Quick Launch", lang)
-            : L10n.t("重建副本并启动", "Build & Launch", lang)
+            ? L10n.t(
+                zhHans: "保存并启动",
+                zhHant: "儲存並啟動",
+                en: "Save & Launch",
+                ru: "Запустить",
+                lang
+            )
+            : L10n.t(
+                zhHans: "重建并启动",
+                zhHant: "重建並啟動",
+                en: "Build & Launch",
+                ru: "Собрать",
+                lang
+            )
     }
 
     private var shellConflictBanner: some View {

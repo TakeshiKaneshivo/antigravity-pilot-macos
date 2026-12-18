@@ -7,6 +7,101 @@ enum RuntimeIconStyle: String, Codable, Equatable, CaseIterable, Sendable {
     case original
 }
 
+enum ProxyTargetApp: String, Codable, Equatable, CaseIterable, Identifiable, Sendable {
+    case antigravity
+    case gemini
+
+    var id: String { rawValue }
+
+    var displayName: String {
+        switch self {
+        case .antigravity: return "Antigravity"
+        case .gemini: return "Gemini"
+        }
+    }
+
+    var runtimeDisplayName: String {
+        switch self {
+        case .antigravity: return "Antigravity (Pilot)"
+        case .gemini: return "Gemini (Pilot)"
+        }
+    }
+
+    var sourceAppPath: String {
+        switch self {
+        case .antigravity: return "/Applications/Antigravity.app"
+        case .gemini: return "/Applications/Gemini.app"
+        }
+    }
+
+    var sourceBundleIdentifier: String {
+        switch self {
+        case .antigravity: return "com.google.antigravity"
+        case .gemini: return "com.google.GeminiMacOS"
+        }
+    }
+
+    var runtimeBundleName: String {
+        switch self {
+        case .antigravity: return "Antigravity-Pilot.app"
+        case .gemini: return "Gemini-Pilot.app"
+        }
+    }
+
+    var runtimeBundleIdentifier: String {
+        switch self {
+        case .antigravity: return "com.google.antigravity.pilot.runtime"
+        case .gemini: return "com.google.GeminiMacOS.pilot.runtime"
+        }
+    }
+
+    var realExecutableName: String {
+        switch self {
+        case .antigravity: return "Antigravity"
+        case .gemini: return "Gemini"
+        }
+    }
+
+    var runtimeIconFileName: String {
+        switch self {
+        case .antigravity: return "antigravity-pilot.icns"
+        case .gemini: return "gemini-pilot.icns"
+        }
+    }
+
+    var isElectronApp: Bool {
+        self == .antigravity
+    }
+
+    var defaultDNSModeEnvValue: String {
+        switch self {
+        case .antigravity: return "fakeip"
+        case .gemini: return "nw_proxy"
+        }
+    }
+
+    static func isAntigravityNativeNoTunSupported(version: String) -> Bool {
+        var cleaned = version.trimmingCharacters(in: .whitespacesAndNewlines)
+        if cleaned.hasPrefix("v") || cleaned.hasPrefix("V") {
+            cleaned.removeFirst()
+        }
+        if let plusIdx = cleaned.firstIndex(of: "+") {
+            cleaned = String(cleaned[..<plusIdx])
+        }
+        if let dashIdx = cleaned.firstIndex(of: "-") {
+            cleaned = String(cleaned[..<dashIdx])
+        }
+        let parts = cleaned.split(separator: ".").compactMap { Int($0) }
+        guard !parts.isEmpty else { return false }
+        let major = parts[0]
+        let minor = parts.count > 1 ? parts[1] : 0
+        let patch = parts.count > 2 ? parts[2] : 0
+        if major != 2 { return major > 2 }
+        if minor != 39 { return minor > 39 }
+        return patch >= 0
+    }
+}
+
 enum RuntimeSigningMode: String, Codable, Equatable, CaseIterable, Sendable {
     case adHoc
     case localSelfSigned
@@ -272,6 +367,22 @@ struct ProxyConfig: Codable, Equatable {
     var profiles: [ProxyProfile]
     var activeProfileId: String
     var socksUsername: String
+    var selectedTargetApp: ProxyTargetApp
+    var geminiRuntimeIconStyle: RuntimeIconStyle
+
+    func iconStyle(for target: ProxyTargetApp) -> RuntimeIconStyle {
+        switch target {
+        case .antigravity: return runtimeIconStyle
+        case .gemini: return geminiRuntimeIconStyle
+        }
+    }
+
+    mutating func setIconStyle(_ style: RuntimeIconStyle, for target: ProxyTargetApp) {
+        switch target {
+        case .antigravity: runtimeIconStyle = style
+        case .gemini: geminiRuntimeIconStyle = style
+        }
+    }
 
     var useOriginalIcon: Bool {
         get { runtimeIconStyle == .original }
@@ -385,7 +496,9 @@ struct ProxyConfig: Codable, Equatable {
         proxyMode: .followSystem,
         profiles: [],
         activeProfileId: "default",
-        socksUsername: ""
+        socksUsername: "",
+        selectedTargetApp: .antigravity,
+        geminiRuntimeIconStyle: .originalWithBadge
     )
 
     init(
@@ -421,7 +534,9 @@ struct ProxyConfig: Codable, Equatable {
         proxyMode: ProxyMode = .followSystem,
         profiles: [ProxyProfile] = [],
         activeProfileId: String = "default",
-        socksUsername: String = ""
+        socksUsername: String = "",
+        selectedTargetApp: ProxyTargetApp = .antigravity,
+        geminiRuntimeIconStyle: RuntimeIconStyle = .originalWithBadge
     ) {
         self.host = host
         self.hookPort = hookPort
@@ -454,6 +569,8 @@ struct ProxyConfig: Codable, Equatable {
         self.notifyOnHighContext = notifyOnHighContext
         self.proxyMode = proxyMode
         self.socksUsername = socksUsername
+        self.selectedTargetApp = selectedTargetApp
+        self.geminiRuntimeIconStyle = geminiRuntimeIconStyle
         let normalized = Self.normalizedProfiles(
             profiles,
             activeProfileId: activeProfileId,
@@ -503,6 +620,8 @@ struct ProxyConfig: Codable, Equatable {
         case profiles
         case activeProfileId
         case socksUsername
+        case selectedTargetApp
+        case geminiRuntimeIconStyle
     }
 
     init(from decoder: Decoder) throws {
@@ -549,6 +668,8 @@ struct ProxyConfig: Codable, Equatable {
         notifyOnHighContext = try container.decodeIfPresent(Bool.self, forKey: .notifyOnHighContext) ?? false
         proxyMode = (try? container.decodeIfPresent(ProxyMode.self, forKey: .proxyMode)) ?? .followSystem
         socksUsername = try container.decodeIfPresent(String.self, forKey: .socksUsername) ?? ""
+        selectedTargetApp = (try? container.decodeIfPresent(ProxyTargetApp.self, forKey: .selectedTargetApp)) ?? .antigravity
+        geminiRuntimeIconStyle = (try? container.decodeIfPresent(RuntimeIconStyle.self, forKey: .geminiRuntimeIconStyle)) ?? .originalWithBadge
         let decodedProfiles = (try? container.decodeIfPresent([ProxyProfile].self, forKey: .profiles)) ?? []
         let decodedActiveId = (try? container.decodeIfPresent(String.self, forKey: .activeProfileId)) ?? "default"
         let normalized = Self.normalizedProfiles(
@@ -601,6 +722,8 @@ struct ProxyConfig: Codable, Equatable {
         try container.encode(profiles, forKey: .profiles)
         try container.encode(activeProfileId, forKey: .activeProfileId)
         try container.encode(socksUsername, forKey: .socksUsername)
+        try container.encode(selectedTargetApp, forKey: .selectedTargetApp)
+        try container.encode(geminiRuntimeIconStyle, forKey: .geminiRuntimeIconStyle)
     }
 
     private static func normalizedProfiles(
@@ -887,10 +1010,10 @@ enum BuilderError: LocalizedError {
         switch self {
         case .missingSourceApp(let path):
             return L10n.t(
-                zhHans: "找不到原版 Antigravity：\(path)",
-                zhHant: "找不到原版 Antigravity：\(path)",
-                en: "Original Antigravity not found: \(path)",
-                ru: "Не найден оригинальный Antigravity: \(path)"
+                zhHans: "找不到原版应用：\(path)",
+                zhHant: "找不到原版應用：\(path)",
+                en: "Original app not found: \(path)",
+                ru: "Оригинальное приложение не найдено: \(path)"
             )
         case .missingResource(let name):
             return L10n.t(

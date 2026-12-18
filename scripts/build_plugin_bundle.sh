@@ -3,7 +3,7 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 OUT_DIR="$ROOT/build/plugin-bundle"
-PLUGIN_VERSION="${APP_VERSION:-0.2.4}"
+PLUGIN_VERSION="${APP_VERSION:-0.3.0}"
 GITHUB_REPO="${GITHUB_REPO:-TakeshiKaneshivo/antigravity-pilot-macos}"
 BUILD_WEB=0
 NATIVE_ONLY=0
@@ -18,7 +18,7 @@ Usage:
 
 Options:
   --out <dir>            Output directory for the standalone plugin bundle (default: build/plugin-bundle)
-  --version <ver>        Plugin version (default: APP_VERSION or 0.2.4)
+  --version <ver>        Plugin version (default: APP_VERSION or 0.3.0)
   --build-web            Rebuild src/McpAppWeb/dist/dashboard.html before packaging
   --native               Build antigravity-pilot-mcp for host CPU architecture only
   --skip-build           Reuse existing build/antigravity-pilot-mcp and dist/dashboard.html
@@ -196,10 +196,10 @@ template = """# Antigravity Pilot Plugin (macOS)
 
 Standalone **Antigravity MCP Apps (SEP-1865)** plugin for **Antigravity Pilot**, providing in-app proxy diagnostics, live session context, shared model quota pools, and a 1-year (52-week) usage & billing dashboard — without requiring the desktop companion app.
 
-> [!IMPORTANT]
-> **Status / 状态说明**：Because newer versions of **Antigravity** natively support following the system proxy, the `Antigravity Pilot` project is archived and no longer updated, while **this standalone dashboard plugin remains fully usable as-is**.
+> [!NOTE]
+> **Status / 状态说明**：The `Antigravity Pilot` project has been **unarchived and resumed active updates** — while **Antigravity `≥ 2.39.0`** natively supports system proxy without TUN, **Google Gemini macOS Desktop (`/Applications/Gemini.app`)** still requires TUN mode, so the desktop companion now adds zero-intrusion, root-free TUN-free proxy support for Gemini alongside this standalone in-app dashboard plugin.
 >
-> 由于新版 **Antigravity** 已原生支持走系统代理，本项目已归档不再更新，但**本独立应用内看板插件仍可正常安装使用**。
+> 本项目已**取消归档并恢复活跃更新**：虽然 **Antigravity `≥ 2.39.0`** 已原生支持不开 TUN 走系统代理，但 **Google Gemini macOS 桌面端（`/Applications/Gemini.app`）** 仍需 TUN，因此桌面端伴侣已新增免 Root、零侵入的 Gemini 代理支持；本 `plugin` 分支继续提供可独立安装使用的应用内看板插件。
 
 ## Requirements / 系统要求
 
@@ -229,8 +229,8 @@ git clone --depth 1 -b plugin https://github.com/__GITHUB_REPO__.git ~/.gemini/c
 ## Notes / 说明
 
 - **Standalone proxy probe**: When `Antigravity Pilot.app` is not installed, the proxy health probe defaults to `127.0.0.1:7890` (or reads `~/Library/Application Support/Antigravity Pilot/config.json` if present). Live context, quota pools, and usage/billing work independently.
-- **Desktop companion (discontinued / still downloadable)**: Although `Antigravity Pilot.app` is no longer updated, if you still need desktop-only features such as **customizable menu bar live metrics & launch at login**, **automatic sleep prevention while sessions run**, or **native macOS system notifications** (task completion/error, awaiting input/approval, low-quota `≤20%` / recovery `≥80%`, high-context `≥80%` / `>200K` alerts), you can still download it from the main repository's [Releases](https://github.com/__GITHUB_REPO__/releases) ([repo](https://github.com/__GITHUB_REPO__)).
-- **桌面端伴侣（已停更 / 仍可下载）**：如果你仍需要**常驻菜单栏实时指标与开机自启**、**运行中防系统休眠**及**任务/审批/配额/高上下文系统通知**等桌面端独有功能，依然可以从主仓库 [Releases](https://github.com/__GITHUB_REPO__/releases) 下载使用。
+- **Desktop companion (`Antigravity Pilot.app`)**: Actively maintained on the [`main` branch](https://github.com/__GITHUB_REPO__) — download from [Releases](https://github.com/__GITHUB_REPO__/releases) if you need **zero-intrusion, root-free TUN-free proxy for Google Gemini Desktop (`/Applications/Gemini.app`)**, **customizable menu bar live metrics & launch at login**, **automatic sleep prevention while sessions run**, or **native macOS system notifications** (task completion/error, awaiting input/approval, low-quota `≤20%` / recovery `≥80%`, high-context `≥80%` / `>200K` alerts).
+- **桌面端伴侣（`Antigravity Pilot.app`）**：已在主分支 [`main`](https://github.com/__GITHUB_REPO__) 恢复持续更新，如需 **Google Gemini 桌面端（`/Applications/Gemini.app`）零侵入免 Root 代理**、**常驻菜单栏实时指标与开机自启**、**运行中防系统休眠**及**任务/审批/配额/高上下文系统通知**等功能，可前往主仓库 [Releases](https://github.com/__GITHUB_REPO__/releases) 下载使用。
 
 ## Uninstall / 卸载
 

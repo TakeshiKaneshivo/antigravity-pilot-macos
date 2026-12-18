@@ -37,7 +37,22 @@ static void trim_newline(char *value) {
   }
 }
 
-static void load_env_file(const char *path, int skip_source_version) {
+static int is_bundle_metadata_key(const char *key) {
+  return strcmp(key, "AG_SOURCE_VERSION") == 0 ||
+         strcmp(key, "AG_SOURCE_BUILD") == 0 ||
+         strcmp(key, "AG_TARGET_APP") == 0 ||
+         strcmp(key, "AG_REAL_EXECUTABLE") == 0 ||
+         strcmp(key, "AG_SOURCE_APP_PATH") == 0 ||
+         strcmp(key, "AG_PROXY_DNS_MODE") == 0 ||
+         strcmp(key, "AG_NW_PROXY") == 0 ||
+         strcmp(key, "AG_ICON_STYLE") == 0 ||
+         strcmp(key, "AG_ICON_SOURCE_SHA256") == 0 ||
+         strcmp(key, "AG_LAUNCHER_SOURCE_SHA256") == 0 ||
+         strcmp(key, "AG_DYLIB_SOURCE_SHA256") == 0 ||
+         strcmp(key, "AG_SIGNING_IDENTITY_SHA1") == 0;
+}
+
+static void load_env_file(const char *path, int skip_bundle_metadata) {
   if (!path || !path[0]) {
     return;
   }
@@ -62,7 +77,7 @@ static void load_env_file(const char *path, int skip_source_version) {
     *eq = '\0';
     char *key = line;
     char *value = eq + 1;
-    if (skip_source_version && strcmp(key, "AG_SOURCE_VERSION") == 0) {
+    if (skip_bundle_metadata && is_bundle_metadata_key(key)) {
       continue;
     }
     if (key[0] && value[0] && !getenv(key)) {
@@ -138,7 +153,21 @@ static int read_source_app_version(char *buf, size_t buf_size) {
   }
   buf[0] = '\0';
 
-  const char *plist_path = "/Applications/Antigravity.app/Contents/Info.plist";
+  const char *source_app_path = getenv("AG_SOURCE_APP_PATH");
+  if (!source_app_path || !source_app_path[0]) {
+    const char *target = getenv("AG_TARGET_APP");
+    if (target && strcasecmp(target, "gemini") == 0) {
+      source_app_path = "/Applications/Gemini.app";
+    } else {
+      source_app_path = "/Applications/Antigravity.app";
+    }
+  }
+
+  char plist_path[PATH_MAX];
+  int written = snprintf(plist_path, sizeof(plist_path), "%s/Contents/Info.plist", source_app_path);
+  if (written <= 0 || (size_t)written >= sizeof(plist_path)) {
+    return -1;
+  }
   if (access(plist_path, R_OK) != 0) {
     return -1;
   }
@@ -363,18 +392,20 @@ static void spawn_startup_tip_async(void) {
     int is_zh_hans = (strcmp(app_lang, "zh-Hans") == 0);
     int is_zh_hant = (strcmp(app_lang, "zh-Hant") == 0);
     int is_ru = (strcmp(app_lang, "ru") == 0);
+    const char *target = getenv("AG_TARGET_APP");
+    int is_gemini = (target && strcasecmp(target, "gemini") == 0);
 
     if (is_zh_hant) {
-      subtitle = "原版 Antigravity 已更新";
+      subtitle = is_gemini ? "原版 Gemini 已更新" : "原版 Antigravity 已更新";
       notify_msg = "點擊開啟 Antigravity Pilot 重建代理副本。";
     } else if (is_zh_hans) {
-      subtitle = "原版 Antigravity 已更新";
+      subtitle = is_gemini ? "原版 Gemini 已更新" : "原版 Antigravity 已更新";
       notify_msg = "点击打开 Antigravity Pilot 重建代理副本。";
     } else if (is_ru) {
-      subtitle = "Antigravity обновлён";
+      subtitle = is_gemini ? "Gemini обновлён" : "Antigravity обновлён";
       notify_msg = "Нажмите, чтобы открыть Antigravity Pilot и пересобрать копию.";
     } else {
-      subtitle = "Original Antigravity updated";
+      subtitle = is_gemini ? "Original Gemini updated" : "Original Antigravity updated";
       notify_msg = "Click to open Antigravity Pilot to rebuild the runtime copy.";
     }
 
@@ -543,14 +574,21 @@ int main(int argc, char **argv) {
   snprintf(env_file, sizeof(env_file), "%s/proxy.env", resources_dir);
   load_env_file(env_file, 0);
 
+  const char *target_app = getenv("AG_TARGET_APP");
+  int is_gemini = (target_app && strcasecmp(target_app, "gemini") == 0);
+  const char *real_exec_name = getenv("AG_REAL_EXECUTABLE");
+  if (!real_exec_name || !real_exec_name[0]) {
+    real_exec_name = is_gemini ? "Gemini" : "Antigravity";
+  }
+
   char real_executable[PATH_MAX];
   char nested_executable[PATH_MAX];
   snprintf(nested_executable, sizeof(nested_executable), "%s/Antigravity.app/Contents/MacOS/Antigravity", resources_dir);
-  int is_nested = (access(nested_executable, X_OK) == 0);
+  int is_nested = (!is_gemini && access(nested_executable, X_OK) == 0);
   if (is_nested) {
     snprintf(real_executable, sizeof(real_executable), "%s", nested_executable);
   } else {
-    snprintf(real_executable, sizeof(real_executable), "%s/Antigravity", macos_dir);
+    snprintf(real_executable, sizeof(real_executable), "%s/%s", macos_dir, real_exec_name);
   }
 
   char dylib[PATH_MAX];
@@ -568,9 +606,13 @@ int main(int argc, char **argv) {
   set_default_env("NO_PROXY", "localhost,127.0.0.1,::1,127.0.0.0/8,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,*.local,<local>");
   set_default_env("no_proxy", getenv("NO_PROXY"));
   set_default_env("NODE_USE_ENV_PROXY", "1");
+  if (is_gemini) {
+    set_default_env("AG_PROXY_DNS_MODE", "nw_proxy");
+    set_default_env("AG_NW_PROXY", "1");
+  }
 
   int show_tip = should_show_startup_tip(argc, argv);
-  int primary_chromium = is_primary_chromium_launch(argc, argv);
+  int primary_chromium = is_gemini ? 0 : is_primary_chromium_launch(argc, argv);
   setenv("AG_PROXY_LAUNCHED", "1", 1);
 
   if (show_tip) {
@@ -612,6 +654,9 @@ int main(int argc, char **argv) {
   if (getenv("AG_PROXY_LAUNCHER_DRY_RUN")) {
     fprintf(stderr, "real_executable=%s\n", real_executable);
     fprintf(stderr, "DYLD_INSERT_LIBRARIES=%s\n", getenv("DYLD_INSERT_LIBRARIES"));
+    fprintf(stderr, "AG_TARGET_APP=%s\n", getenv("AG_TARGET_APP") ? getenv("AG_TARGET_APP") : "antigravity");
+    fprintf(stderr, "AG_PROXY_DNS_MODE=%s\n", getenv("AG_PROXY_DNS_MODE") ? getenv("AG_PROXY_DNS_MODE") : "fakeip");
+    fprintf(stderr, "AG_NW_PROXY=%s\n", getenv("AG_NW_PROXY") ? getenv("AG_NW_PROXY") : "0");
     fprintf(stderr, "AG_PROXY=%s\n", getenv("AG_PROXY"));
     fprintf(stderr, "HTTPS_PROXY=%s\n", getenv("HTTPS_PROXY"));
     fprintf(stderr, "NO_PROXY=%s\n", no_proxy_val ? no_proxy_val : "");
