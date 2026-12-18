@@ -22,7 +22,7 @@
 > [!NOTE]
 > **项目已恢复活跃维护（Unarchived）**：虽然 **Antigravity `≥ 2.39.0`** 已原生支持不开 TUN 走系统代理，但 **Google Gemini macOS 桌面端（`/Applications/Gemini.app`）** 目前仍依赖 TUN 模式，因此本项目重新恢复更新并新增 **Gemini 零侵入免 Root 代理支持**：
 >
-> - **Gemini 免 TUN 代理**：主界面顶部一键切换 `Antigravity` / `Gemini`，使用与 Antigravity 一致的隔离副本架构，免 Root 通过 macOS `Network.framework` 进程级 SOCKS5 代理 + `HTTPS_PROXY` + POSIX hook 接管流量，完全不修改原版应用、不重置 TCC / Keychain；并提供 3 套 Gemini 副本图标样式（含「彩虹抱星猫」）。
+> - **Gemini 免 TUN 代理**：主界面顶部一键切换 `Antigravity` / `Gemini`，使用与 Antigravity 一致的隔离副本架构，免 Root 通过 macOS `Network.framework` 进程级 SOCKS5 代理 + `HTTPS_PROXY` + POSIX hook 接管流量，完全不修改原版应用、不重置 TCC / Keychain。
 > - **Antigravity `≥ 2.39.0` 与伴侣功能**：检测到原版 Antigravity `≥ 2.39.0` 时界面会自动提示已原生支持系统代理；同时仍可继续使用桌面端独有的**常驻菜单栏实时指标与开机自启**、**运行中自动防系统休眠（允许屏幕息屏）**与**原生 macOS 系统通知**。
 > - **仅需监控与账单看板**：也可直接安装独立分发的 **[`plugin` 分支](https://github.com/TakeshiKaneshivo/antigravity-pilot-macos/tree/plugin)** 应用内看板插件（实时上下文监控、共享配额池与 1 年用量/账单看板），无需安装桌面端。
 
