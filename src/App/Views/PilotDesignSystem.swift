@@ -168,6 +168,74 @@ struct PilotTextField: NSViewRepresentable {
     }
 }
 
+/// Proportional search input styled to match Pilot's subtle rounded controls,
+/// with leading magnifying glass icon and trailing clear button.
+struct PilotSearchField: View {
+    let placeholder: String
+    @Binding var text: String
+    var height: CGFloat = 24
+
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.isEnabled) private var isEnabled
+    @FocusState private var isFocused: Bool
+    @State private var isHovered = false
+
+    var body: some View {
+        HStack(spacing: 5) {
+            Image(systemName: "magnifyingglass")
+                .font(.system(size: 11, weight: .medium))
+                .foregroundStyle(isFocused ? Color.accentColor : Color.secondary.opacity(0.75))
+
+            TextField(placeholder, text: $text)
+                .textFieldStyle(.plain)
+                .font(.system(size: 11.5))
+                .foregroundStyle(.primary)
+                .focused($isFocused)
+
+            if !text.isEmpty {
+                Button {
+                    text = ""
+                } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .font(.system(size: 11))
+                        .foregroundStyle(.secondary.opacity(0.75))
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(.horizontal, 7)
+        .frame(height: height)
+        .background(
+            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                .fill(controlFill)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                .strokeBorder(controlStroke, lineWidth: isFocused ? 1 : 0.75)
+        )
+        .opacity(isEnabled ? 1 : 0.5)
+        .onHover { isHovered = $0 }
+    }
+
+    private var controlFill: Color {
+        if colorScheme == .dark {
+            return (isHovered || isFocused) ? Color.white.opacity(0.12) : Color.white.opacity(0.08)
+        }
+        return Color(NSColor.controlBackgroundColor)
+    }
+
+    private var controlStroke: Color {
+        if isFocused {
+            return Color.accentColor.opacity(0.65)
+        }
+        return Color.primary.opacity(
+            isHovered
+                ? (colorScheme == .dark ? 0.28 : 0.22)
+                : (colorScheme == .dark ? 0.20 : 0.14)
+        )
+    }
+}
+
 /// Lightweight integer port `NSTextField` wrapper avoiding `NumberFormatStyle`
 /// overhead during continuous width animations while preserving live numeric sync.
 struct PilotPortTextField: NSViewRepresentable {
@@ -401,6 +469,282 @@ struct PilotPresetMenuButton: View {
                 menu.popUp(positioning: nil, at: NSEvent.mouseLocation, in: nil)
             }
         }
+    }
+}
+
+/// Generic pure-SwiftUI pop-up menu button matching `PilotPresetMenuButton`
+/// (neutral surface, 0.75pt subtle border, muted trailing chevron — uses `Button` + native `NSMenu`
+/// so macOS SwiftUI never strips custom backgrounds, borders, or layout).
+struct PilotMenuButton<Value: Hashable>: View {
+    struct Option: Identifiable {
+        let value: Value
+        let title: String
+        var id: Value { value }
+    }
+
+    private final class FrameBox {
+        var rect: CGRect = .zero
+    }
+
+    private final class MenuActionTarget: NSObject {
+        let onSelectIndex: (Int) -> Void
+        init(onSelectIndex: @escaping (Int) -> Void) {
+            self.onSelectIndex = onSelectIndex
+        }
+
+        @objc func handleSelect(_ sender: NSMenuItem) {
+            onSelectIndex(sender.tag)
+        }
+    }
+
+    let options: [Option]
+    @Binding var selection: Value
+    var height: CGFloat = 24
+
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.isEnabled) private var isEnabled
+    @State private var isHovered = false
+    @State private var frameBox = FrameBox()
+
+    private var selectedTitle: String {
+        options.first(where: { $0.value == selection })?.title ?? ""
+    }
+
+    var body: some View {
+        Button(action: showMenu) {
+            HStack(spacing: 6) {
+                Text(selectedTitle)
+                    .font(.system(size: 11.5, weight: .medium))
+                    .foregroundStyle(.primary)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                Spacer(minLength: 4)
+                Image(systemName: "chevron.up.chevron.down")
+                    .font(.system(size: 9.5, weight: .semibold))
+                    .foregroundStyle(.secondary)
+            }
+            .padding(.horizontal, 8)
+            .frame(maxWidth: .infinity)
+            .frame(height: height)
+            .background(
+                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    .fill(controlFill)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    .strokeBorder(controlStroke, lineWidth: 0.75)
+            )
+            .contentShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .opacity(isEnabled ? 1 : 0.5)
+        .onHover { isHovered = $0 }
+        .background(
+            GeometryReader { geo -> Color in
+                frameBox.rect = geo.frame(in: .global)
+                return Color.clear
+            }
+        )
+    }
+
+    private var controlFill: Color {
+        if colorScheme == .dark {
+            return isHovered ? Color.white.opacity(0.14) : Color.white.opacity(0.09)
+        }
+        return isHovered ? Color(NSColor.controlBackgroundColor).opacity(0.90) : Color(NSColor.controlBackgroundColor)
+    }
+
+    private var controlStroke: Color {
+        Color.primary.opacity(
+            isHovered
+                ? (colorScheme == .dark ? 0.28 : 0.22)
+                : (colorScheme == .dark ? 0.20 : 0.15)
+        )
+    }
+
+    private func showMenu() {
+        let menu = NSMenu()
+        menu.autoenablesItems = false
+        let currentOptions = options
+        let target = MenuActionTarget { index in
+            guard currentOptions.indices.contains(index) else { return }
+            selection = currentOptions[index].value
+        }
+
+        for (index, option) in currentOptions.enumerated() {
+            let item = NSMenuItem(
+                title: option.title,
+                action: #selector(MenuActionTarget.handleSelect(_:)),
+                keyEquivalent: ""
+            )
+            item.target = target
+            item.tag = index
+            item.state = (option.value == selection) ? .on : .off
+            menu.addItem(item)
+        }
+
+        menu.minimumWidth = max(124, frameBox.rect.width)
+
+        withExtendedLifetime(target) {
+            if let contentView = (NSApp.keyWindow ?? NSApp.mainWindow)?.contentView, frameBox.rect.width > 0 {
+                let y = contentView.isFlipped
+                    ? (frameBox.rect.maxY + 2)
+                    : (contentView.bounds.height - frameBox.rect.maxY - 2)
+                menu.popUp(positioning: nil, at: NSPoint(x: frameBox.rect.minX, y: y), in: contentView)
+            } else {
+                menu.popUp(positioning: nil, at: NSEvent.mouseLocation, in: nil)
+            }
+        }
+    }
+}
+
+/// Entry definition for `PilotPopupMenuButton`.
+enum PilotPopupMenuEntry {
+    case action(
+        title: String,
+        subtitle: String? = nil,
+        systemImage: String? = nil,
+        tint: Color? = nil,
+        isChecked: Bool = false,
+        isDisabled: Bool = false,
+        isDestructive: Bool = false,
+        handler: () -> Void
+    )
+    case separator
+}
+
+/// Pure-SwiftUI button styled with `PilotSubtleButtonStyle` that presents a crisp
+/// SwiftUI `.popover` action list with guaranteed SF Symbols icon + text, optional subtitles,
+/// red destructive rows, and hover states across all macOS versions.
+struct PilotPopupMenuButton<Label: View>: View {
+    let entries: () -> [PilotPopupMenuEntry]
+    var buttonStyle: PilotSubtleButtonStyle = PilotSubtleButtonStyle(size: .compact)
+    var alignTrailing: Bool = false
+    var minimumMenuWidth: CGFloat = 176
+    @ViewBuilder let label: () -> Label
+
+    @State private var isPresented = false
+
+    var body: some View {
+        Button {
+            isPresented.toggle()
+        } label: {
+            label()
+        }
+        .buttonStyle(buttonStyle)
+        .popover(isPresented: $isPresented, arrowEdge: .bottom) {
+            let built = entries()
+            VStack(alignment: .leading, spacing: 2) {
+                ForEach(Array(built.enumerated()), id: \.offset) { _, entry in
+                    switch entry {
+                    case .separator:
+                        Divider()
+                            .padding(.vertical, 3)
+                            .padding(.horizontal, 6)
+                    case .action(let title, let subtitle, let systemImage, let tint, let isChecked, let isDisabled, let isDestructive, let handler):
+                        PilotPopupMenuRow(
+                            title: title,
+                            subtitle: subtitle,
+                            systemImage: systemImage,
+                            tint: tint,
+                            isChecked: isChecked,
+                            isDisabled: isDisabled,
+                            isDestructive: isDestructive
+                        ) {
+                            isPresented = false
+                            DispatchQueue.main.async {
+                                handler()
+                            }
+                        }
+                    }
+                }
+            }
+            .padding(6)
+            .frame(minWidth: minimumMenuWidth, alignment: .leading)
+        }
+    }
+}
+
+private struct PilotPopupMenuRow: View {
+    let title: String
+    let subtitle: String?
+    let systemImage: String?
+    let tint: Color?
+    let isChecked: Bool
+    let isDisabled: Bool
+    let isDestructive: Bool
+    let onSelect: () -> Void
+
+    @Environment(\.colorScheme) private var colorScheme
+    @State private var isHovered = false
+
+    private var iconColor: Color {
+        if isDisabled { return .secondary.opacity(0.6) }
+        if isDestructive { return .red }
+        if let tint { return tint }
+        return isHovered ? .primary : .secondary
+    }
+
+    private var titleColor: Color {
+        if isDisabled { return .secondary }
+        if isDestructive { return .red }
+        return .primary
+    }
+
+    private var hoverFill: Color {
+        guard isHovered && !isDisabled else { return .clear }
+        if isDestructive {
+            return Color.red.opacity(colorScheme == .dark ? 0.16 : 0.10)
+        }
+        return Color.primary.opacity(colorScheme == .dark ? 0.11 : 0.07)
+    }
+
+    var body: some View {
+        Button(action: onSelect) {
+            HStack(alignment: subtitle == nil ? .center : .top, spacing: 8) {
+                if let systemImage {
+                    Image(systemName: systemImage)
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(iconColor)
+                        .frame(width: 16, height: 16)
+                        .padding(.top, subtitle == nil ? 0 : 1)
+                }
+
+                VStack(alignment: .leading, spacing: 1.5) {
+                    Text(title)
+                        .font(.system(size: 12, weight: (tint != nil || isChecked) ? .semibold : .regular))
+                        .foregroundStyle(titleColor)
+                        .lineLimit(1)
+
+                    if let subtitle, !subtitle.isEmpty {
+                        Text(subtitle)
+                            .font(.system(size: 10, weight: .regular))
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    }
+                }
+
+                Spacer(minLength: 6)
+
+                if isChecked {
+                    Image(systemName: "checkmark")
+                        .font(.system(size: 10.5, weight: .semibold))
+                        .foregroundStyle(tint ?? Color.accentColor)
+                }
+            }
+            .padding(.horizontal, 8)
+            .padding(.vertical, 5.5)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(
+                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    .fill(hoverFill)
+            )
+            .contentShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .disabled(isDisabled)
+        .opacity(isDisabled ? 0.58 : 1.0)
+        .onHover { isHovered = $0 }
     }
 }
 
@@ -1243,6 +1587,7 @@ struct PilotPrivacyToggleButton: View {
     enum Scope {
         case monitor
         case usage
+        case accounts
     }
 
     let scope: Scope
@@ -1356,6 +1701,14 @@ struct PilotPrivacyToggleButton: View {
                 zhHant: "開啟後自動隱藏「按專案」的工作區名稱與「按工作階段」的標題，並同步至即時監控與選單列，適合截圖分享帳單。",
                 en: "Masks workspace names in By Project and session titles in By Session, synced to Live Monitor and the menu bar.",
                 ru: "Скрывает названия проектов и сессий во вкладках «Проекты» и «Сессии», синхронно с монитором и меню.",
+                lang
+            )
+        case .accounts:
+            return L10n.t(
+                zhHans: "开启后自动隐藏账号列表、删除弹窗、状态横幅与切换日志中的邮箱地址，并同步至实时监控、用量页与菜单栏，适合截图分享。",
+                zhHant: "開啟後自動隱藏帳號列表、刪除彈窗、狀態橫幅與切換日誌中的信箱地址，並同步至即時監控、用量頁與選單列，適合截圖分享。",
+                en: "Masks email addresses across the account list, alerts, banners, and activity logs, synced with Live Monitor, Usage, and the menu bar.",
+                ru: "Скрывает email в списке аккаунтов, уведомлениях и журнале, синхронно с монитором, использованием и меню.",
                 lang
             )
         }

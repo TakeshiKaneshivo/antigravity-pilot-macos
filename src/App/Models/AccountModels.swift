@@ -397,8 +397,9 @@ struct AccountAutomationConfig: Codable, Equatable, Sendable {
     var desktopNotification: Bool = true
 
     /// Background silent quota polling switch (defaults to OFF / opt-in).
-    var quotaPollingEnabled: Bool = false
-    var pollIntervalMinutes: Int = 30
+    /// Scheduled silent quota polling (defaults to ON, 15 min interval, active accounts only).
+    var quotaPollingEnabled: Bool = true
+    var pollIntervalMinutes: Int = 15
     var pollActiveOnly: Bool = true
 
     /// When manually switching Desktop or IDE, optionally sync agy CLI credentials (defaults to OFF).
@@ -455,22 +456,135 @@ struct AccountBackupEnvelope: Codable, Equatable, Sendable {
 }
 
 enum AccountBackupParser {
+    static func parse(text: String) throws -> [AccountBackupRecord] {
+        let stripped = stripMarkdownCodeFences(text)
+        guard !stripped.isEmpty else {
+            throw NSError(
+                domain: "AntigravityPilot.AccountBackup",
+                code: 2,
+                userInfo: [NSLocalizedDescriptionKey: "JSON input is empty."]
+            )
+        }
+        return try parse(data: Data(stripped.utf8))
+    }
+
     static func parse(data: Data) throws -> [AccountBackupRecord] {
+        let normalizedData: Data
+        if let rawText = String(data: data, encoding: .utf8) {
+            let cleaned = stripMarkdownCodeFences(rawText)
+            normalizedData = Data(cleaned.utf8)
+        } else {
+            normalizedData = data
+        }
+
         let decoder = JSONDecoder()
-        if let envelope = try? decoder.decode(AccountBackupEnvelope.self, from: data) {
-            return sanitize(envelope.accounts)
+        if let envelope = try? decoder.decode(AccountBackupEnvelope.self, from: normalizedData) {
+            let clean = sanitize(envelope.accounts)
+            if !clean.isEmpty { return clean }
         }
-        if let list = try? decoder.decode([AccountBackupRecord].self, from: data) {
-            return sanitize(list)
+        if let list = try? decoder.decode([AccountBackupRecord].self, from: normalizedData) {
+            let clean = sanitize(list)
+            if !clean.isEmpty { return clean }
         }
-        if let single = try? decoder.decode(AccountBackupRecord.self, from: data) {
-            return sanitize([single])
+        if let single = try? decoder.decode(AccountBackupRecord.self, from: normalizedData) {
+            let clean = sanitize([single])
+            if !clean.isEmpty { return clean }
         }
+
+        // Lenient JSONSerialization fallback: supports missing `email`, camelCase keys,
+        // and nested `token.refresh_token` (Antigravity-Manager per-account file format).
+        if let jsonObj = try? JSONSerialization.jsonObject(with: normalizedData) {
+            let lenient = sanitize(extractLenientRecords(from: jsonObj))
+            if !lenient.isEmpty {
+                return lenient
+            }
+        }
+
         throw NSError(
             domain: "AntigravityPilot.AccountBackup",
             code: 1,
             userInfo: [NSLocalizedDescriptionKey: "Unrecognized account backup JSON format."]
         )
+    }
+
+    private static func stripMarkdownCodeFences(_ raw: String) -> String {
+        var text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if text.hasPrefix("\u{FEFF}") {
+            text.removeFirst()
+            text = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        if text.hasPrefix("```") {
+            if let newlineIdx = text.firstIndex(of: "\n") {
+                text = String(text[text.index(after: newlineIdx)...])
+            }
+            if let closeRange = text.range(of: "```", options: .backwards) {
+                text = String(text[..<closeRange.lowerBound])
+            }
+            text = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        return text
+    }
+
+    private static func extractLenientRecords(from jsonObject: Any) -> [AccountBackupRecord] {
+        if let array = jsonObject as? [[String: Any]] {
+            return array.compactMap(extractRecord(from:))
+        }
+        if let dict = jsonObject as? [String: Any] {
+            for containerKey in ["accounts", "items", "data"] {
+                if let nested = dict[containerKey] as? [[String: Any]] {
+                    let parsed = nested.compactMap(extractRecord(from:))
+                    if !parsed.isEmpty { return parsed }
+                }
+            }
+            if let single = extractRecord(from: dict) {
+                return [single]
+            }
+        }
+        return []
+    }
+
+    private static func extractRecord(from dict: [String: Any]) -> AccountBackupRecord? {
+        let tokenDict = dict["token"] as? [String: Any]
+        let refreshToken = firstNonEmptyString([
+            dict["refresh_token"],
+            dict["refreshToken"],
+            tokenDict?["refresh_token"],
+            tokenDict?["refreshToken"]
+        ])
+        guard let refreshToken else { return nil }
+
+        let email = firstNonEmptyString([
+            dict["email"],
+            tokenDict?["email"],
+            tokenDict?["id_token_email"]
+        ]) ?? ""
+        let name = firstNonEmptyString([
+            dict["name"],
+            dict["display_name"],
+            dict["displayName"]
+        ])
+        let oauthClientKey = firstNonEmptyString([
+            dict["oauth_client_key"],
+            dict["oauthClientKey"],
+            tokenDict?["oauth_client_key"],
+            tokenDict?["oauthClientKey"]
+        ])
+        return AccountBackupRecord(
+            email: email,
+            refreshToken: refreshToken,
+            name: name,
+            oauthClientKey: oauthClientKey
+        )
+    }
+
+    private static func firstNonEmptyString(_ candidates: [Any?]) -> String? {
+        for item in candidates {
+            if let str = item as? String {
+                let trimmed = str.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !trimmed.isEmpty { return trimmed }
+            }
+        }
+        return nil
     }
 
     private static func sanitize(_ records: [AccountBackupRecord]) -> [AccountBackupRecord] {

@@ -417,14 +417,19 @@ final class AccountStore: ObservableObject {
 
     // MARK: - OAuth Loopback Login & Manual Code / Refresh Token
 
-    func startOAuthLogin(clientKind: OAuthClientKind = .standard) {
+    func startOAuthLogin(clientKind: OAuthClientKind = .standard, openBrowser: Bool = true) {
         cancelOAuthLogin()
         do {
             let flow = try OAuthLoopbackFlow(clientKind: clientKind)
             activeOAuthFlow = flow
             activeOAuthURL = flow.authURL.absoluteString
             isOAuthInProgress = true
-            NSWorkspace.shared.open(flow.authURL)
+            if openBrowser {
+                NSWorkspace.shared.open(flow.authURL)
+            } else {
+                NSPasteboard.general.clearContents()
+                NSPasteboard.general.setString(flow.authURL.absoluteString, forType: .string)
+            }
 
             Task { [weak self] in
                 guard let self else { return }
@@ -475,6 +480,11 @@ final class AccountStore: ObservableObject {
     func cancelOAuthLogin() {
         activeOAuthFlow?.cancel()
         clearOAuthFlowState()
+    }
+
+    func openActiveOAuthURLInBrowser() {
+        guard let urlStr = activeOAuthURL, let url = URL(string: urlStr) else { return }
+        NSWorkspace.shared.open(url)
     }
 
     private func clearOAuthFlowState() {
@@ -539,32 +549,71 @@ final class AccountStore: ObservableObject {
     func importBackupJSON(from url: URL) async -> Int {
         do {
             let data = try Data(contentsOf: url)
-            let records = try AccountBackupParser.parse(data: data)
-            guard !records.isEmpty else {
-                showBanner(L10n.t("备份文件中未找到有效账号", "No valid accounts found in backup file", lang), isError: true)
-                return 0
-            }
-            var imported = 0
-            for rec in records {
-                if (try? await addOrUpdateAccount(refreshToken: rec.refreshToken, preferredClientKey: rec.oauthClientKey)) != nil {
-                    imported += 1
-                }
-            }
-            showBanner(
-                L10n.t(
-                    zhHans: "已导入 \(imported)/\(records.count) 个备份账号",
-                    zhHant: "已匯入 \(imported)/\(records.count) 個備份帳號",
-                    en: "Imported \(imported)/\(records.count) backup account(s)",
-                    ru: "Импортировано аккаунтов: \(imported)/\(records.count)",
-                    lang
-                ),
-                isError: imported == 0
-            )
-            return imported
+            let result = await importBackupJSON(data: data)
+            return result.imported
         } catch {
             showBanner(error.localizedDescription, isError: true)
             return 0
         }
+    }
+
+    @discardableResult
+    func importBackupJSON(text: String) async -> (imported: Int, total: Int, lastError: String?) {
+        do {
+            let records = try AccountBackupParser.parse(text: text)
+            return await importParsedBackupRecords(records)
+        } catch {
+            showBanner(error.localizedDescription, isError: true)
+            return (0, 0, error.localizedDescription)
+        }
+    }
+
+    @discardableResult
+    func importBackupJSON(data: Data) async -> (imported: Int, total: Int, lastError: String?) {
+        do {
+            let records = try AccountBackupParser.parse(data: data)
+            return await importParsedBackupRecords(records)
+        } catch {
+            showBanner(error.localizedDescription, isError: true)
+            return (0, 0, error.localizedDescription)
+        }
+    }
+
+    private func importParsedBackupRecords(_ records: [AccountBackupRecord]) async -> (imported: Int, total: Int, lastError: String?) {
+        guard !records.isEmpty else {
+            let msg = L10n.t("JSON 中未找到有效 refresh_token", "No valid refresh_token found in JSON", lang)
+            showBanner(msg, isError: true)
+            return (0, 0, msg)
+        }
+        var imported = 0
+        var lastError: String?
+        for rec in records {
+            do {
+                _ = try await addOrUpdateAccount(refreshToken: rec.refreshToken, preferredClientKey: rec.oauthClientKey)
+                imported += 1
+            } catch {
+                lastError = error.localizedDescription
+            }
+        }
+        refreshHostStatus()
+        if imported > 0 {
+            showBanner(
+                L10n.t(
+                    zhHans: "已导入 \(imported)/\(records.count) 个账号并刷新额度",
+                    zhHant: "已匯入 \(imported)/\(records.count) 個帳號並重新整理額度",
+                    en: "Imported \(imported)/\(records.count) account(s) and refreshed quotas",
+                    ru: "Импортировано аккаунтов: \(imported)/\(records.count)",
+                    lang
+                ),
+                isError: false
+            )
+        } else {
+            showBanner(
+                lastError ?? L10n.t("JSON 账号导入失败", "Failed to import accounts from JSON", lang),
+                isError: true
+            )
+        }
+        return (imported, records.count, lastError)
     }
 
     func exportBackupJSONData() throws -> Data {

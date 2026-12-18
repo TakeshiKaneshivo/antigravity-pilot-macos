@@ -45,7 +45,7 @@ struct AccountsView: View {
     @State private var filterKind: AccountFilterKind = .all
     @State private var sortKind: AccountSortKind = .activeFirst
     @State private var searchQuery: String = ""
-    @State private var showAddSheet = false
+    @State private var activeAddSheetTab: AddAccountSheetTab?
     @State private var pendingDeleteAccount: ManagedAccount?
 
     private var isPrivacyMasked: Bool {
@@ -96,7 +96,7 @@ struct AccountsView: View {
                             Image(systemName: banner.isError ? "exclamationmark.triangle.fill" : "checkmark.circle.fill")
                                 .font(.caption)
                                 .foregroundStyle(banner.isError ? .orange : .green)
-                            Text(banner.text)
+                            Text(isPrivacyMasked ? PrivacyMasker.maskDiagnosticText(banner.text) : banner.text)
                                 .font(.caption)
                                 .foregroundStyle(.primary)
                                 .lineLimit(2)
@@ -126,9 +126,13 @@ struct AccountsView: View {
         .onAppear {
             accountStore.refreshHostStatus()
         }
-        .sheet(isPresented: $showAddSheet) {
-            AddAccountSheetView(accountStore: accountStore, isPresented: $showAddSheet)
-                .environment(\.appLanguage, lang)
+        .sheet(item: $activeAddSheetTab) { initialTab in
+            AddAccountSheetView(
+                accountStore: accountStore,
+                initialTab: initialTab,
+                onDismiss: { activeAddSheetTab = nil }
+            )
+            .environment(\.appLanguage, lang)
         }
         .alert(
             L10n.t(
@@ -183,87 +187,180 @@ struct AccountsView: View {
             }
             .padding(2)
             .background(
-                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .fill(Color.primary.opacity(colorScheme == .dark ? 0.07 : 0.05))
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .strokeBorder(Color.primary.opacity(0.09), lineWidth: 1)
+                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    .fill(segmentedTrackFill)
             )
 
             Spacer(minLength: 6)
 
             if subTab == .accounts {
-                // 1. Left: + OAuth 添加
-                Button {
-                    showAddSheet = true
-                } label: {
-                    Label(
-                        L10n.t(zhHans: "OAuth 添加", zhHant: "OAuth 新增", en: "Add OAuth", ru: "Добавить OAuth", lang),
-                        systemImage: "plus"
-                    )
-                    .font(.caption.weight(.semibold))
-                }
-                .buttonStyle(.borderedProminent)
-                .controlSize(.small)
-
-                // 2. Middle: 导入本机
-                Button {
-                    accountStore.importFromLocalClient()
-                } label: {
-                    HStack(spacing: 4) {
-                        if accountStore.isImportingLocal {
-                            ProgressView().controlSize(.mini)
-                        } else {
-                            Image(systemName: "square.and.arrow.down")
-                                .font(.caption2.weight(.medium))
+                HStack(spacing: 6) {
+                    // 1. Left: + OAuth 添加
+                    Button {
+                        activeAddSheetTab = .oauth
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: "plus")
+                                .font(.system(size: 10.5, weight: .semibold))
+                            Text(L10n.t(zhHans: "OAuth 添加", zhHant: "OAuth 新增", en: "Add OAuth", ru: "Добавить OAuth", lang))
+                                .font(.caption.weight(.semibold))
+                                .lineLimit(1)
                         }
-                        Text(L10n.t(zhHans: "导入本机", zhHant: "匯入本機", en: "Import Local", ru: "Импорт", lang))
-                            .font(.caption.weight(.medium))
+                        .frame(height: 18)
                     }
-                }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
-                .disabled(accountStore.isImportingLocal)
+                    .buttonStyle(PilotSubtleButtonStyle(size: .compact, tint: .accentColor, isActive: true))
 
-                // 3. Right: 刷新全部
-                Button {
-                    accountStore.refreshAllQuotas()
-                } label: {
-                    HStack(spacing: 4) {
-                        if accountStore.isRefreshingAll {
-                            ProgressView().controlSize(.mini)
-                        } else {
-                            Image(systemName: "arrow.clockwise")
-                                .font(.caption2.weight(.medium))
+                    // 2. Middle: 导入菜单（扫描本机客户端 / 粘贴或导入 JSON / 导出 JSON）
+                    importActionMenu
+
+                    // 3. Right: 刷新全部
+                    Button {
+                        accountStore.refreshAllQuotas()
+                    } label: {
+                        HStack(spacing: 4) {
+                            if accountStore.isRefreshingAll {
+                                ProgressView().controlSize(.mini)
+                            } else {
+                                Image(systemName: "arrow.clockwise")
+                                    .font(.system(size: 10.5, weight: .medium))
+                            }
+                            Text(L10n.t(zhHans: "全部", zhHant: "全部", en: "All", ru: "Все", lang))
+                                .font(.caption.weight(.medium))
+                                .lineLimit(1)
                         }
-                        Text(L10n.t(zhHans: "全部", zhHant: "全部", en: "All", ru: "Все", lang))
-                            .font(.caption.weight(.medium))
+                        .frame(height: 18)
                     }
+                    .buttonStyle(PilotSubtleButtonStyle(size: .compact))
+                    .disabled(accountStore.isRefreshingAll || accountStore.accounts.isEmpty)
                 }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
-                .disabled(accountStore.isRefreshingAll || accountStore.accounts.isEmpty)
             } else {
-                Button {
-                    accountStore.checkAutoRotateNow()
-                } label: {
-                    HStack(spacing: 4) {
-                        if accountStore.isDaemonChecking {
-                            ProgressView().controlSize(.mini)
-                        } else {
-                            Image(systemName: "arrow.clockwise")
-                                .font(.caption2.weight(.medium))
-                        }
-                        Text(L10n.t(zhHans: "立即巡检", zhHant: "立即巡檢", en: "Check Now", ru: "Проверить", lang))
-                            .font(.caption.weight(.medium))
+                HStack(spacing: 6) {
+                    PilotPrivacyToggleButton(
+                        scope: .accounts,
+                        isPrivacyMasked: isPrivacyMasked
+                    ) {
+                        appModel.config.privacyMaskEnabled.toggle()
+                        appModel.savePreferencesOnly()
                     }
+
+                    Button {
+                        accountStore.checkAutoRotateNow()
+                    } label: {
+                        HStack(spacing: 4) {
+                            if accountStore.isDaemonChecking {
+                                ProgressView().controlSize(.mini)
+                            } else {
+                                Image(systemName: "arrow.clockwise")
+                                    .font(.system(size: 10.5, weight: .medium))
+                            }
+                            Text(L10n.t(zhHans: "立即巡检", zhHant: "立即巡檢", en: "Check Now", ru: "Проверить", lang))
+                                .font(.caption.weight(.medium))
+                                .lineLimit(1)
+                        }
+                        .frame(height: 18)
+                    }
+                    .buttonStyle(PilotSubtleButtonStyle(size: .compact))
+                    .disabled(accountStore.isDaemonChecking || accountStore.accounts.isEmpty)
                 }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
-                .disabled(accountStore.isDaemonChecking || accountStore.accounts.isEmpty)
             }
         }
+    }
+
+    private var segmentedTrackFill: Color {
+        Color.primary.opacity(colorScheme == .dark ? 0.12 : 0.07)
+    }
+
+    private var importActionMenu: some View {
+        PilotPopupMenuButton(
+            entries: {
+                [
+                    .action(
+                        title: L10n.t(
+                            zhHans: "扫描本机客户端 (Desktop / IDE / CLI / ACP)",
+                            zhHant: "掃描本機用戶端 (Desktop / IDE / CLI / ACP)",
+                            en: "Scan Local Clients (Desktop / IDE / CLI / ACP)",
+                            ru: "Сканировать локальные клиенты",
+                            lang
+                        ),
+                        systemImage: "desktopcomputer",
+                        isDisabled: accountStore.isImportingLocal,
+                        handler: { accountStore.importFromLocalClient() }
+                    ),
+                    .action(
+                        title: L10n.t(
+                            zhHans: "粘贴 / 导入 JSON…",
+                            zhHant: "貼上 / 匯入 JSON…",
+                            en: "Paste / Import JSON…",
+                            ru: "Вставить / импорт JSON…",
+                            lang
+                        ),
+                        systemImage: "doc.text",
+                        handler: { activeAddSheetTab = .backup }
+                    ),
+                    .separator,
+                    .action(
+                        title: L10n.t(
+                            zhHans: "导出 JSON 备份…",
+                            zhHant: "匯出 JSON 備份…",
+                            en: "Export JSON Backup…",
+                            ru: "Экспорт JSON…",
+                            lang
+                        ),
+                        systemImage: "square.and.arrow.up",
+                        isDisabled: accountStore.accounts.isEmpty,
+                        handler: { exportAccountsBackupDirectly() }
+                    )
+                ]
+            },
+            buttonStyle: PilotSubtleButtonStyle(size: .compact),
+            alignTrailing: true,
+            minimumMenuWidth: 220
+        ) {
+            HStack(spacing: 4) {
+                if accountStore.isImportingLocal {
+                    ProgressView().controlSize(.mini)
+                } else {
+                    Image(systemName: "square.and.arrow.down")
+                        .font(.system(size: 10.5, weight: .medium))
+                }
+                Text(L10n.t(zhHans: "导入", zhHant: "匯入", en: "Import", ru: "Импорт", lang))
+                    .font(.caption.weight(.medium))
+                    .lineLimit(1)
+                Image(systemName: "chevron.down")
+                    .font(.system(size: 8.5, weight: .semibold))
+                    .opacity(0.8)
+            }
+            .frame(height: 18)
+        }
+        .help(L10n.t(
+            zhHans: "扫描本机已登录客户端、粘贴/导入 JSON 或导出备份",
+            zhHant: "掃描本機已登入用戶端、貼上/匯入 JSON 或匯出備份",
+            en: "Scan local clients, paste/import JSON, or export backup",
+            ru: "Сканирование локальных клиентов, вставка/импорт или экспорт JSON",
+            lang
+        ))
+    }
+
+    private func exportAccountsBackupDirectly() {
+        let panel = NSSavePanel()
+        panel.allowedContentTypes = [.json]
+        panel.nameFieldStringValue = "antigravity-pilot-accounts-backup.json"
+        if panel.runModal() == .OK, let url = panel.url {
+            do {
+                let data = try accountStore.exportBackupJSONData()
+                try AppSupport.atomicWriteSecure(data, to: url, restrictParentDirectory: false)
+                accountStore.showBanner(
+                    L10n.t(zhHans: "已导出账号备份（0600 权限）", zhHant: "已匯出帳號備份（0600 權限）", en: "Exported account backup (0600)", ru: "Резервная копия сохранена (0600)", lang),
+                    isError: false
+                )
+            } catch {
+                accountStore.showBanner(error.localizedDescription, isError: true)
+            }
+        }
+    }
+
+    private var segmentedSelectedFill: Color {
+        colorScheme == .dark ? Color.white.opacity(0.20) : Color.white
     }
 
     private func subTabButton(
@@ -274,7 +371,7 @@ struct AccountsView: View {
     ) -> some View {
         let selected = subTab == tab
         return Button {
-            withAnimation(.easeInOut(duration: 0.14)) {
+            withAnimation(.easeOut(duration: 0.12)) {
                 subTab = tab
             }
         } label: {
@@ -289,13 +386,20 @@ struct AccountsView: View {
                         .frame(width: 5.5, height: 5.5)
                 }
             }
-            .foregroundStyle(selected ? Color.accentColor : Color.secondary)
+            .foregroundStyle(selected ? .primary : .secondary)
             .padding(.horizontal, 9)
-            .padding(.vertical, 4)
+            .padding(.vertical, 3.5)
             .background(
-                RoundedRectangle(cornerRadius: 6, style: .continuous)
-                    .fill(selected ? Color.accentColor.opacity(0.14) : Color.clear)
+                RoundedRectangle(cornerRadius: 5, style: .continuous)
+                    .fill(selected ? segmentedSelectedFill : Color.clear)
+                    .shadow(
+                        color: Color.black.opacity(selected ? 0.14 : 0),
+                        radius: 0.6,
+                        x: 0,
+                        y: 0.5
+                    )
             )
+            .contentShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
         }
         .buttonStyle(.plain)
     }
@@ -339,41 +443,49 @@ struct AccountsView: View {
     }
 
     private var hostTargetStrip: some View {
-        HStack(spacing: 6) {
-            ForEach(AccountTargetHost.allCases) { host in
-                let selected = selectedHost == host
-                let isRunning: Bool = (host != .all) && accountStore.activeHosts.entry(for: host).isRunning
-                Button {
-                    selectedHost = host
-                } label: {
-                    HStack(spacing: 5) {
-                        if isRunning {
-                            Circle()
-                                .fill(Color.green)
-                                .frame(width: 5.5, height: 5.5)
+        HStack(spacing: 8) {
+            HStack(spacing: 2) {
+                ForEach(AccountTargetHost.allCases) { host in
+                    let selected = selectedHost == host
+                    let isRunning: Bool = (host != .all) && accountStore.activeHosts.entry(for: host).isRunning
+                    Button {
+                        withAnimation(.easeOut(duration: 0.12)) {
+                            selectedHost = host
                         }
-                        Text(host.displayLabel(lang))
-                            .font(.caption.weight(selected ? .semibold : .medium))
+                    } label: {
+                        HStack(spacing: 4.5) {
+                            if isRunning {
+                                Circle()
+                                    .fill(Color.green)
+                                    .frame(width: 5.5, height: 5.5)
+                            }
+                            Text(host.displayLabel(lang))
+                                .font(.caption.weight(selected ? .semibold : .medium))
+                                .lineLimit(1)
+                        }
+                        .foregroundStyle(selected ? .primary : .secondary)
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 3)
+                        .background(
+                            RoundedRectangle(cornerRadius: 5, style: .continuous)
+                                .fill(selected ? segmentedSelectedFill : Color.clear)
+                                .shadow(
+                                    color: Color.black.opacity(selected ? 0.14 : 0),
+                                    radius: 0.6,
+                                    x: 0,
+                                    y: 0.5
+                                )
+                        )
+                        .contentShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
                     }
-                    .foregroundStyle(selected ? Color.accentColor : Color.secondary)
-                    .padding(.horizontal, 9)
-                    .padding(.vertical, 3.5)
-                    .background(
-                        Capsule().fill(
-                            selected
-                                ? Color.accentColor.opacity(0.14)
-                                : Color.primary.opacity(colorScheme == .dark ? 0.06 : 0.04)
-                        )
-                    )
-                    .overlay(
-                        Capsule().strokeBorder(
-                            selected ? Color.accentColor.opacity(0.35) : Color.primary.opacity(0.08),
-                            lineWidth: 1
-                        )
-                    )
+                    .buttonStyle(.plain)
                 }
-                .buttonStyle(.plain)
             }
+            .padding(2)
+            .background(
+                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    .fill(segmentedTrackFill)
+            )
 
             Spacer(minLength: 6)
 
@@ -389,6 +501,14 @@ struct AccountsView: View {
             .font(.caption2)
             .foregroundStyle(.secondary)
             .lineLimit(1)
+
+            PilotPrivacyToggleButton(
+                scope: .accounts,
+                isPrivacyMasked: isPrivacyMasked
+            ) {
+                appModel.config.privacyMaskEnabled.toggle()
+                appModel.savePreferencesOnly()
+            }
         }
     }
 
@@ -518,59 +638,78 @@ struct AccountsView: View {
 
     private var filterAndSearchBar: some View {
         HStack(spacing: 8) {
-            HStack(spacing: 5) {
-                filterPill(.all, title: L10n.t(zhHans: "全部 \(accountStore.totalAccountCount)", zhHant: "全部 \(accountStore.totalAccountCount)", en: "All \(accountStore.totalAccountCount)", ru: "Все \(accountStore.totalAccountCount)", lang))
-                filterPill(.ok, title: L10n.t(zhHans: "充足 \(accountStore.okReadyCount)", zhHant: "充足 \(accountStore.okReadyCount)", en: "OK \(accountStore.okReadyCount)", ru: "ОК \(accountStore.okReadyCount)", lang))
-                filterPill(.low, title: L10n.t(zhHans: "偏低 \(accountStore.lowWarningCount + accountStore.forbiddenCount)", zhHant: "偏低 \(accountStore.lowWarningCount + accountStore.forbiddenCount)", en: "Low \(accountStore.lowWarningCount + accountStore.forbiddenCount)", ru: "Мало \(accountStore.lowWarningCount + accountStore.forbiddenCount)", lang))
+            HStack(spacing: 2) {
+                filterPill(
+                    .all,
+                    label: L10n.t(zhHans: "全部", zhHant: "全部", en: "All", ru: "Все", lang),
+                    count: accountStore.totalAccountCount
+                )
+                filterPill(
+                    .ok,
+                    label: L10n.t(zhHans: "充足", zhHant: "充足", en: "OK", ru: "ОК", lang),
+                    count: accountStore.okReadyCount
+                )
+                filterPill(
+                    .low,
+                    label: L10n.t(zhHans: "偏低", zhHant: "偏低", en: "Low", ru: "Мало", lang),
+                    count: accountStore.lowWarningCount + accountStore.forbiddenCount
+                )
             }
+            .padding(2)
+            .background(
+                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    .fill(segmentedTrackFill)
+            )
 
             Spacer(minLength: 6)
 
-            PilotTextField(
+            PilotMenuButton(
+                options: [
+                    .init(value: AccountSortKind.activeFirst, title: L10n.t(zhHans: "当前优先", zhHant: "目前優先", en: "Active First", ru: "Активный", lang)),
+                    .init(value: AccountSortKind.geminiDesc, title: L10n.t(zhHans: "Gemini 高→低", zhHant: "Gemini 高→低", en: "Gemini High", ru: "Gemini ↓", lang)),
+                    .init(value: AccountSortKind.claudeDesc, title: L10n.t(zhHans: "Claude 高→低", zhHant: "Claude 高→低", en: "Claude High", ru: "Claude ↓", lang))
+                ],
+                selection: $sortKind
+            )
+            .frame(width: 112)
+
+            PilotSearchField(
                 placeholder: L10n.t(zhHans: "搜索邮箱...", zhHant: "搜尋信箱...", en: "Search email...", ru: "Поиск email...", lang),
                 text: $searchQuery
             )
-            .frame(width: 130)
-
-            Picker("", selection: $sortKind) {
-                Text(L10n.t(zhHans: "当前优先", zhHant: "目前優先", en: "Active First", ru: "Активный", lang))
-                    .tag(AccountSortKind.activeFirst)
-                Text(L10n.t(zhHans: "Gemini 高→低", zhHant: "Gemini 高→低", en: "Gemini High", ru: "Gemini ↓", lang))
-                    .tag(AccountSortKind.geminiDesc)
-                Text(L10n.t(zhHans: "Claude 高→低", zhHant: "Claude 高→低", en: "Claude High", ru: "Claude ↓", lang))
-                    .tag(AccountSortKind.claudeDesc)
-            }
-            .pickerStyle(.menu)
-            .labelsHidden()
-            .controlSize(.small)
-            .frame(width: 108)
+            .frame(width: 148)
         }
     }
 
-    private func filterPill(_ kind: AccountFilterKind, title: String) -> some View {
+    private func filterPill(_ kind: AccountFilterKind, label: String, count: Int) -> some View {
         let selected = filterKind == kind
         return Button {
-            filterKind = kind
+            withAnimation(.easeOut(duration: 0.12)) {
+                filterKind = kind
+            }
         } label: {
-            Text(title)
-                .font(.caption.weight(selected ? .semibold : .medium))
-                .monospacedDigit()
-                .foregroundStyle(selected ? Color.accentColor : Color.secondary)
-                .padding(.horizontal, 9)
-                .padding(.vertical, 3.5)
-                .background(
-                    Capsule().fill(
-                        selected
-                            ? Color.accentColor.opacity(0.14)
-                            : Color.primary.opacity(colorScheme == .dark ? 0.06 : 0.04)
+            HStack(spacing: 4) {
+                Text(label)
+                    .font(.caption.weight(selected ? .semibold : .medium))
+                Text("\(count)")
+                    .font(.system(size: 10.5, weight: .medium))
+                    .monospacedDigit()
+                    .foregroundStyle(selected ? .secondary : .tertiary)
+            }
+            .foregroundStyle(selected ? .primary : .secondary)
+            .padding(.horizontal, 9)
+            .padding(.vertical, 3)
+            .background(
+                RoundedRectangle(cornerRadius: 5, style: .continuous)
+                    .fill(selected ? segmentedSelectedFill : Color.clear)
+                    .shadow(
+                        color: Color.black.opacity(selected ? 0.14 : 0),
+                        radius: 0.6,
+                        x: 0,
+                        y: 0.5
                     )
-                )
-                .overlay(
-                    Capsule().strokeBorder(
-                        selected ? Color.accentColor.opacity(0.35) : Color.primary.opacity(0.08),
-                        lineWidth: 1
-                    )
-                )
+            )
+            .contentShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
         }
         .buttonStyle(.plain)
     }
@@ -700,111 +839,91 @@ struct AccountsView: View {
         let hostLabel = selectedHost.displayLabel(lang)
         let isAlreadyExclusiveActive = (selectedHost != .all) && isActiveForSelected
 
-        return Menu {
-            if isAlreadyExclusiveActive {
-                Button {} label: {
-                    Label(
-                        L10n.t(
+        return PilotPopupMenuButton(
+            entries: {
+                var items: [PilotPopupMenuEntry] = []
+                if isAlreadyExclusiveActive {
+                    items.append(.action(
+                        title: L10n.t(
                             zhHans: "\(hostLabel) 使用中",
                             zhHant: "\(hostLabel) 使用中",
                             en: "Active on \(hostLabel)",
                             ru: "Активен (\(hostLabel))",
                             lang
                         ),
-                        systemImage: "checkmark.circle.fill"
-                    )
-                }
-                .disabled(true)
-            } else {
-                Button {
-                    accountStore.switchAccount(account, target: selectedHost, mode: .auto)
-                } label: {
-                    Label(
-                        L10n.t(
+                        systemImage: "checkmark.circle.fill",
+                        isChecked: true,
+                        isDisabled: true,
+                        handler: {}
+                    ))
+                } else {
+                    items.append(.action(
+                        title: L10n.t(
                             zhHans: "选用至 \(hostLabel)",
                             zhHant: "選用至 \(hostLabel)",
                             en: "Use on \(hostLabel)",
                             ru: "Выбрать для \(hostLabel)",
                             lang
                         ),
-                        systemImage: "checkmark.circle"
-                    )
+                        systemImage: "checkmark.circle",
+                        tint: .accentColor,
+                        isDisabled: accountStore.isSwitching,
+                        handler: { accountStore.switchAccount(account, target: selectedHost, mode: .auto) }
+                    ))
                 }
-                .disabled(accountStore.isSwitching)
-            }
 
-            if selectedHost != .all {
-                Button {
-                    accountStore.switchAccount(account, target: .all, mode: .auto)
-                } label: {
-                    Label(
-                        L10n.t(zhHans: "同步至全部", zhHant: "同步至全部", en: "Sync to All", ru: "Синхр. со всеми", lang),
-                        systemImage: "arrow.triangle.2.circlepath"
-                    )
+                if selectedHost != .all {
+                    items.append(.action(
+                        title: L10n.t(zhHans: "同步至全部宿主", zhHant: "同步至全部宿主", en: "Sync to All Hosts", ru: "Синхр. со всеми", lang),
+                        subtitle: "Desktop · IDE · CLI · ACP",
+                        systemImage: "arrow.triangle.2.circlepath",
+                        isDisabled: accountStore.isSwitching,
+                        handler: { accountStore.switchAccount(account, target: .all, mode: .auto) }
+                    ))
                 }
-                .disabled(accountStore.isSwitching)
-            }
 
-            Button {
-                Task { _ = await accountStore.refreshQuota(for: account.id) }
-            } label: {
-                Label(
-                    L10n.t(zhHans: "刷新额度", zhHant: "重新整理額度", en: "Refresh Quota", ru: "Обновить квоту", lang),
-                    systemImage: "arrow.clockwise"
-                )
-            }
-            .disabled(accountStore.refreshingAccountIds.contains(account.id))
+                items.append(.action(
+                    title: L10n.t(zhHans: "刷新额度", zhHant: "重新整理額度", en: "Refresh Quota", ru: "Обновить квоту", lang),
+                    systemImage: "arrow.clockwise",
+                    isDisabled: accountStore.refreshingAccountIds.contains(account.id),
+                    handler: { Task { _ = await accountStore.refreshQuota(for: account.id) } }
+                ))
 
-            Button {
-                accountStore.switchAccount(account, target: selectedHost, mode: .forceRestart)
-            } label: {
-                Label(
-                    L10n.t(zhHans: "强制重启切换", zhHant: "強制重啟切換", en: "Force Restart Switch", ru: "Переключить с перезапуском", lang),
-                    systemImage: "bolt.fill"
-                )
-            }
-            .disabled(accountStore.isSwitching)
+                items.append(.action(
+                    title: L10n.t(zhHans: "强制重启切换", zhHant: "強制重啟切換", en: "Force Restart Switch", ru: "Переключить с перезапуском", lang),
+                    systemImage: "bolt.fill",
+                    isDisabled: accountStore.isSwitching,
+                    handler: { accountStore.switchAccount(account, target: selectedHost, mode: .forceRestart) }
+                ))
 
-            Button {
-                accountStore.regenerateDeviceProfile(for: account.id)
-            } label: {
-                Label(
-                    L10n.t(zhHans: "重置设备指纹", zhHant: "重設裝置指紋", en: "Regenerate Device ID", ru: "Сбросить ID устройства", lang),
-                    systemImage: "key.horizontal"
-                )
-            }
+                items.append(.action(
+                    title: L10n.t(zhHans: "重置设备指纹", zhHant: "重設裝置指紋", en: "Regenerate Device ID", ru: "Сбросить ID устройства", lang),
+                    systemImage: "key.horizontal",
+                    handler: { accountStore.regenerateDeviceProfile(for: account.id) }
+                ))
 
-            Divider()
+                items.append(.separator)
 
-            Button(role: .destructive) {
-                pendingDeleteAccount = account
-            } label: {
-                Label(
-                    L10n.t(zhHans: "删除账号", zhHant: "刪除帳號", en: "Delete Account", ru: "Удалить аккаунт", lang),
-                    systemImage: "trash"
-                )
+                items.append(.action(
+                    title: L10n.t(zhHans: "删除账号", zhHant: "刪除帳號", en: "Delete Account", ru: "Удалить аккаунт", lang),
+                    systemImage: "trash",
+                    isDestructive: true,
+                    handler: { pendingDeleteAccount = account }
+                ))
+
+                return items
+            },
+            buttonStyle: PilotSubtleButtonStyle(size: .icon),
+            alignTrailing: true,
+            minimumMenuWidth: 196
+        ) {
+            if isBusy {
+                ProgressView().controlSize(.mini)
+            } else {
+                Image(systemName: "ellipsis")
+                    .font(.system(size: 12, weight: .semibold))
             }
-        } label: {
-            ZStack {
-                RoundedRectangle(cornerRadius: 7, style: .continuous)
-                    .fill(Color.primary.opacity(colorScheme == .dark ? 0.08 : 0.05))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 7, style: .continuous)
-                            .strokeBorder(Color.primary.opacity(0.12), lineWidth: 1)
-                    )
-                if isBusy {
-                    ProgressView().controlSize(.mini)
-                } else {
-                    Image(systemName: "ellipsis")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(.primary)
-                }
-            }
-            .frame(width: 26, height: 26)
         }
-        .menuStyle(.borderlessButton)
-        .menuIndicator(.hidden)
-        .fixedSize()
         .help(L10n.t(zhHans: "账号操作", zhHant: "帳號操作", en: "Account Actions", ru: "Действия", lang))
     }
 
@@ -820,10 +939,10 @@ struct AccountsView: View {
                     HStack(alignment: .center, spacing: 10) {
                         VStack(alignment: .leading, spacing: 2) {
                             Text(L10n.t(
-                                zhHans: "开启额度耗尽自动轮换（默认关闭）",
-                                zhHant: "開啟額度耗盡自動輪換（預設關閉）",
-                                en: "Enable Quota-Exhaustion Auto-Rotation (Off by Default)",
-                                ru: "Автопереключение при исчерпании квоты (выкл. по умолч.)",
+                                zhHans: "开启额度耗尽自动轮换",
+                                zhHant: "開啟額度耗盡自動輪換",
+                                en: "Enable Quota-Exhaustion Auto-Rotation",
+                                ru: "Автопереключение при исчерпании квоты",
                                 lang
                             ))
                             .font(.callout.weight(.semibold))
@@ -876,19 +995,8 @@ struct AccountsView: View {
                                             Text(host.displayLabel(lang))
                                                 .font(.caption.weight(.medium))
                                         }
-                                        .foregroundStyle(on ? Color.accentColor : Color.secondary)
-                                        .padding(.horizontal, 8)
-                                        .padding(.vertical, 3)
-                                        .background(
-                                            RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                                .fill(on ? Color.accentColor.opacity(0.14) : Color.primary.opacity(0.05))
-                                        )
-                                        .overlay(
-                                            RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                                .strokeBorder(on ? Color.accentColor.opacity(0.35) : Color.primary.opacity(0.09), lineWidth: 1)
-                                        )
                                     }
-                                    .buttonStyle(.plain)
+                                    .buttonStyle(PilotSubtleButtonStyle(size: .compact, tint: on ? .accentColor : nil, isActive: on))
                                 }
                             }
                         }
@@ -899,18 +1007,13 @@ struct AccountsView: View {
                                 Text(L10n.t(zhHans: "触发阈值", zhHant: "觸發閾值", en: "Threshold", ru: "Порог", lang))
                                     .font(.caption2)
                                     .foregroundStyle(.secondary)
-                                Picker("", selection: Binding(
-                                    get: { cfg.exhaustionThresholdPct },
-                                    set: { val in accountStore.updateAutomationConfig { $0.exhaustionThresholdPct = val } }
-                                )) {
-                                    Text("<= 5%").tag(5)
-                                    Text("<= 10%").tag(10)
-                                    Text("<= 15%").tag(15)
-                                    Text("<= 20%").tag(20)
-                                }
-                                .pickerStyle(.menu)
-                                .labelsHidden()
-                                .controlSize(.small)
+                                PilotMenuButton(
+                                    options: [5, 10, 15, 20].map { .init(value: $0, title: "<= \($0)%") },
+                                    selection: Binding(
+                                        get: { cfg.exhaustionThresholdPct },
+                                        set: { val in accountStore.updateAutomationConfig { $0.exhaustionThresholdPct = val } }
+                                    )
+                                )
                             }
                             .frame(maxWidth: .infinity, alignment: .leading)
 
@@ -918,17 +1021,13 @@ struct AccountsView: View {
                                 Text(L10n.t(zhHans: "选号策略", zhHant: "選號策略", en: "Strategy", ru: "Стратегия", lang))
                                     .font(.caption2)
                                     .foregroundStyle(.secondary)
-                                Picker("", selection: Binding(
-                                    get: { cfg.strategy },
-                                    set: { val in accountStore.updateAutomationConfig { $0.strategy = val } }
-                                )) {
-                                    ForEach(AccountSwitchStrategy.allCases) { s in
-                                        Text(s.localizedTitle(lang)).tag(s)
-                                    }
-                                }
-                                .pickerStyle(.menu)
-                                .labelsHidden()
-                                .controlSize(.small)
+                                PilotMenuButton(
+                                    options: AccountSwitchStrategy.allCases.map { .init(value: $0, title: $0.localizedTitle(lang)) },
+                                    selection: Binding(
+                                        get: { cfg.strategy },
+                                        set: { val in accountStore.updateAutomationConfig { $0.strategy = val } }
+                                    )
+                                )
                             }
                             .frame(maxWidth: .infinity, alignment: .leading)
 
@@ -936,17 +1035,13 @@ struct AccountsView: View {
                                 Text(L10n.t(zhHans: "偏好模型池", zhHant: "偏好模型池", en: "Model Pool", ru: "Пул моделей", lang))
                                     .font(.caption2)
                                     .foregroundStyle(.secondary)
-                                Picker("", selection: Binding(
-                                    get: { cfg.poolPreference },
-                                    set: { val in accountStore.updateAutomationConfig { $0.poolPreference = val } }
-                                )) {
-                                    ForEach(AccountPoolPreference.allCases) { p in
-                                        Text(p.localizedTitle(lang)).tag(p)
-                                    }
-                                }
-                                .pickerStyle(.menu)
-                                .labelsHidden()
-                                .controlSize(.small)
+                                PilotMenuButton(
+                                    options: AccountPoolPreference.allCases.map { .init(value: $0, title: $0.localizedTitle(lang)) },
+                                    selection: Binding(
+                                        get: { cfg.poolPreference },
+                                        set: { val in accountStore.updateAutomationConfig { $0.poolPreference = val } }
+                                    )
+                                )
                             }
                             .frame(maxWidth: .infinity, alignment: .leading)
                         }
@@ -993,16 +1088,16 @@ struct AccountsView: View {
                 }
             }
 
-            // Card 2: Silent Quota Polling & CLI Sync (Default OFF)
+            // Card 2: Silent Quota Polling & CLI Sync
             PilotCard(padding: 13) {
                 VStack(alignment: .leading, spacing: 9) {
                     HStack {
                         VStack(alignment: .leading, spacing: 2) {
                             Text(L10n.t(
-                                zhHans: "定时静默配额轮询（默认关闭）",
-                                zhHant: "定時靜默配額輪詢（預設關閉）",
-                                en: "Scheduled Silent Quota Polling (Off by Default)",
-                                ru: "Фоновый опрос квот (выкл. по умолч.)",
+                                zhHans: "定时静默配额轮询",
+                                zhHant: "定時靜默配額輪詢",
+                                en: "Scheduled Silent Quota Polling",
+                                ru: "Фоновый опрос квот",
                                 lang
                             ))
                             .font(.callout.weight(.semibold))
@@ -1031,18 +1126,14 @@ struct AccountsView: View {
                             Text(L10n.t(zhHans: "轮询间隔", zhHant: "輪詢間隔", en: "Interval", ru: "Интервал", lang))
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
-                            Picker("", selection: Binding(
-                                get: { cfg.pollIntervalMinutes },
-                                set: { val in accountStore.updateAutomationConfig { $0.pollIntervalMinutes = val } }
-                            )) {
-                                Text("15 min").tag(15)
-                                Text("30 min").tag(30)
-                                Text("60 min").tag(60)
-                            }
-                            .pickerStyle(.menu)
-                            .labelsHidden()
-                            .controlSize(.small)
-                            .frame(width: 84)
+                            PilotMenuButton(
+                                options: [5, 15, 30, 60].map { .init(value: $0, title: "\($0) min") },
+                                selection: Binding(
+                                    get: { cfg.pollIntervalMinutes },
+                                    set: { val in accountStore.updateAutomationConfig { $0.pollIntervalMinutes = val } }
+                                )
+                            )
+                            .frame(width: 90)
                         }
 
                         Spacer()
@@ -1109,7 +1200,7 @@ struct AccountsView: View {
                                     Text(formatLogTime(entry.timestampEpoch))
                                         .font(.system(size: 10.5, design: .monospaced))
                                         .foregroundStyle(.secondary)
-                                    Text(entry.message)
+                                    Text(isPrivacyMasked ? PrivacyMasker.maskDiagnosticText(entry.message) : entry.message)
                                         .font(.system(size: 11, design: .monospaced))
                                         .foregroundStyle(entry.category == "error" ? .orange : .primary)
                                         .lineLimit(1)
@@ -1140,10 +1231,10 @@ struct AccountsView: View {
                 ))
                 .font(.callout.weight(.semibold))
                 Text(L10n.t(
-                    zhHans: "点击上方「+ OAuth 添加」通过浏览器登录，或点击「导入本机」读取现有 Desktop / IDE / CLI / ACP 登录态。共用同一套账号库，无需重复验证。",
-                    zhHant: "點擊上方「+ OAuth 新增」透過瀏覽器登入，或點擊「匯入本機」讀取現有 Desktop / IDE / CLI / ACP 登入態。共用同一套帳號庫，無需重複驗證。",
-                    en: "Click '+ Add OAuth' to sign in via browser, or 'Import Local' to import existing Desktop / IDE / CLI / ACP credentials. All hosts share the same account vault.",
-                    ru: "Нажмите «+ Добавить OAuth» или «Импорт» для загрузки существующих аккаунтов Desktop / IDE / CLI / ACP.",
+                    zhHans: "点击上方「+ OAuth 添加」通过浏览器登录，或点击「导入」扫描本机 Desktop / IDE / CLI / ACP 登录态及粘贴 JSON。四个宿主共用同一套账号库。",
+                    zhHant: "點擊上方「+ OAuth 新增」透過瀏覽器登入，或點擊「匯入」掃描本機 Desktop / IDE / CLI / ACP 登入態及貼上 JSON。四個宿主共用同一套帳號庫。",
+                    en: "Click '+ Add OAuth' to sign in via browser, or 'Import' to scan local Desktop / IDE / CLI / ACP credentials or paste JSON. All hosts share one account vault.",
+                    ru: "Нажмите «+ Добавить OAuth» или «Импорт» для сканирования локальных клиентов или вставки JSON.",
                     lang
                 ))
                 .font(.caption)
@@ -1219,31 +1310,51 @@ struct AccountsView: View {
 
 private struct AddAccountSheetView: View {
     @Environment(\.appLanguage) private var lang
+    @Environment(\.colorScheme) private var colorScheme
     @ObservedObject var accountStore: AccountStore
-    @Binding var isPresented: Bool
+    let onDismiss: () -> Void
 
-    @State private var selectedTab: AddAccountSheetTab = .oauth
+    @State private var selectedTab: AddAccountSheetTab
     @State private var clientKind: OAuthClientKind = .standard
     @State private var manualOAuthInput: String = ""
     @State private var refreshTokenInput: String = ""
+    @State private var jsonPasteInput: String = ""
+    @State private var oauthStartedByCopyLink = false
+    @State private var didCopyOAuthURL = false
     @State private var localError: String?
     @State private var isSubmitting = false
 
+    init(
+        accountStore: AccountStore,
+        initialTab: AddAccountSheetTab = .oauth,
+        onDismiss: @escaping () -> Void
+    ) {
+        self.accountStore = accountStore
+        self.onDismiss = onDismiss
+        self._selectedTab = State(initialValue: initialTab)
+    }
+
+    private var parsedPastePreviewCount: Int? {
+        let trimmed = jsonPasteInput.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        return (try? AccountBackupParser.parse(text: trimmed).count) ?? 0
+    }
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
+        VStack(alignment: .leading, spacing: 13) {
             HStack {
                 Text(L10n.t(
-                    zhHans: "添加 Antigravity 账号",
-                    zhHant: "新增 Antigravity 帳號",
-                    en: "Add Antigravity Account",
-                    ru: "Добавить аккаунт Antigravity",
+                    zhHans: "添加或导入 Antigravity 账号",
+                    zhHant: "新增或匯入 Antigravity 帳號",
+                    en: "Add or Import Antigravity Account",
+                    ru: "Добавить или импортировать аккаунт",
                     lang
                 ))
                 .font(.headline)
                 Spacer()
                 Button {
                     accountStore.cancelOAuthLogin()
-                    isPresented = false
+                    onDismiss()
                 } label: {
                     Image(systemName: "xmark.circle.fill")
                         .foregroundStyle(.secondary)
@@ -1251,16 +1362,14 @@ private struct AddAccountSheetView: View {
                 .buttonStyle(.plain)
             }
 
-            Picker("", selection: $selectedTab) {
-                Text(L10n.t(zhHans: "浏览器 OAuth", zhHant: "瀏覽器 OAuth", en: "Browser OAuth", ru: "OAuth браузер", lang))
-                    .tag(AddAccountSheetTab.oauth)
-                Text("Refresh Token")
-                    .tag(AddAccountSheetTab.refreshToken)
-                Text(L10n.t(zhHans: "JSON 备份", zhHant: "JSON 備份", en: "JSON Backup", ru: "Резервная копия", lang))
-                    .tag(AddAccountSheetTab.backup)
-            }
-            .pickerStyle(.segmented)
-            .labelsHidden()
+            PilotSegmentedControl(
+                options: [
+                    (L10n.t(zhHans: "浏览器 OAuth", zhHant: "瀏覽器 OAuth", en: "Browser OAuth", ru: "OAuth браузер", lang), AddAccountSheetTab.oauth),
+                    ("Refresh Token", AddAccountSheetTab.refreshToken),
+                    (L10n.t(zhHans: "JSON 导入", zhHant: "JSON 匯入", en: "JSON Import", ru: "Импорт JSON", lang), AddAccountSheetTab.backup)
+                ],
+                selection: $selectedTab
+            )
 
             if let localError {
                 Text(localError)
@@ -1282,20 +1391,20 @@ private struct AddAccountSheetView: View {
 
             HStack {
                 Spacer()
-                Button(L10n.t("关闭", "Dismiss", lang)) {
+                Button {
                     accountStore.cancelOAuthLogin()
-                    isPresented = false
+                    onDismiss()
+                } label: {
+                    Text(L10n.t("关闭", "Dismiss", lang))
+                        .font(.caption.weight(.medium))
                 }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
+                .buttonStyle(PilotSubtleButtonStyle(size: .regular))
             }
         }
         .padding(18)
-        .frame(width: 440, height: 320)
+        .frame(width: 468, height: 396)
         .onChange(of: accountStore.lastOAuthCompletedNonce) { _ in
-            if isPresented {
-                isPresented = false
-            }
+            onDismiss()
         }
     }
 
@@ -1305,15 +1414,14 @@ private struct AddAccountSheetView: View {
                 Text(L10n.t(zhHans: "账号类型", zhHant: "帳號類型", en: "Account Type", ru: "Тип аккаунта", lang))
                     .font(.caption)
                     .foregroundStyle(.secondary)
-                Picker("", selection: $clientKind) {
-                    Text(L10n.t(zhHans: "个人标准版", zhHant: "個人標準版", en: "Personal Standard", ru: "Личный", lang))
-                        .tag(OAuthClientKind.standard)
-                    Text(L10n.t(zhHans: "企业 / GCP", zhHant: "企業 / GCP", en: "Enterprise / GCP", ru: "Корп. / GCP", lang))
-                        .tag(OAuthClientKind.enterpriseGCP)
-                }
-                .pickerStyle(.segmented)
-                .labelsHidden()
-                .frame(width: 220)
+                PilotSegmentedControl(
+                    options: [
+                        (L10n.t(zhHans: "个人标准版", zhHant: "個人標準版", en: "Personal Standard", ru: "Личный", lang), OAuthClientKind.standard),
+                        (L10n.t(zhHans: "企业 / GCP", zhHant: "企業 / GCP", en: "Enterprise / GCP", ru: "Корп. / GCP", lang), OAuthClientKind.enterpriseGCP)
+                    ],
+                    selection: $clientKind
+                )
+                .frame(width: 230)
             }
 
             if accountStore.isOAuthInProgress {
@@ -1321,23 +1429,88 @@ private struct AddAccountSheetView: View {
                     VStack(alignment: .leading, spacing: 8) {
                         HStack(spacing: 6) {
                             ProgressView().controlSize(.small)
-                            Text(L10n.t(
-                                zhHans: "正在等待浏览器完成 Google 授权回调...",
-                                zhHant: "正在等待瀏覽器完成 Google 授權回呼...",
-                                en: "Waiting for Google OAuth browser callback...",
-                                ru: "Ожидание ответа Google OAuth из браузера...",
-                                lang
-                            ))
+                            Text(
+                                oauthStartedByCopyLink
+                                    ? L10n.t(
+                                        zhHans: "链接已复制，请粘贴到任意浏览器或无痕窗口完成授权...",
+                                        zhHant: "連結已複製，請貼上到任意瀏覽器或無痕視窗完成授權...",
+                                        en: "Link copied — paste it into any browser or incognito window...",
+                                        ru: "Ссылка скопирована — откройте её в любом браузере...",
+                                        lang
+                                    )
+                                    : L10n.t(
+                                        zhHans: "正在等待浏览器完成 Google 授权回调...",
+                                        zhHant: "正在等待瀏覽器完成 Google 授權回呼...",
+                                        en: "Waiting for Google OAuth browser callback...",
+                                        ru: "Ожидание ответа Google OAuth из браузера...",
+                                        lang
+                                    )
+                            )
                             .font(.caption.weight(.medium))
-                            Spacer()
-                            if let authURL = accountStore.activeOAuthURL {
-                                Button(L10n.t(zhHans: "复制链接", zhHant: "複製連結", en: "Copy URL", ru: "Копировать", lang)) {
+                            .lineLimit(2)
+                            Spacer(minLength: 4)
+                            Button {
+                                oauthStartedByCopyLink = false
+                                didCopyOAuthURL = false
+                                accountStore.cancelOAuthLogin()
+                            } label: {
+                                Text(L10n.t("取消", "Cancel", lang))
+                                    .font(.caption2.weight(.medium))
+                            }
+                            .buttonStyle(PilotSubtleButtonStyle(size: .compact))
+                        }
+
+                        if let authURL = accountStore.activeOAuthURL {
+                            HStack(spacing: 6) {
+                                Text(authURL)
+                                    .font(.system(size: 10.5, design: .monospaced))
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                                    .truncationMode(.middle)
+                                    .textSelection(.enabled)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+
+                                Button {
                                     NSPasteboard.general.clearContents()
                                     NSPasteboard.general.setString(authURL, forType: .string)
+                                    didCopyOAuthURL = true
+                                } label: {
+                                    HStack(spacing: 3) {
+                                        Image(systemName: didCopyOAuthURL ? "checkmark" : "doc.on.doc")
+                                            .font(.system(size: 9.5, weight: .semibold))
+                                        Text(
+                                            didCopyOAuthURL
+                                                ? L10n.t(zhHans: "已复制", zhHant: "已複製", en: "Copied", ru: "Скопир.", lang)
+                                                : L10n.t(zhHans: "复制链接", zhHant: "複製連結", en: "Copy URL", ru: "Копировать", lang)
+                                        )
+                                        .font(.caption2.weight(.medium))
+                                    }
                                 }
-                                .buttonStyle(.bordered)
-                                .controlSize(.mini)
+                                .buttonStyle(PilotSubtleButtonStyle(size: .compact, tint: didCopyOAuthURL ? .green : nil, isActive: didCopyOAuthURL))
+
+                                Button {
+                                    oauthStartedByCopyLink = false
+                                    accountStore.openActiveOAuthURLInBrowser()
+                                } label: {
+                                    HStack(spacing: 3) {
+                                        Image(systemName: "safari")
+                                            .font(.system(size: 9.5, weight: .medium))
+                                        Text(L10n.t(zhHans: "打开", zhHant: "開啟", en: "Open", ru: "Открыть", lang))
+                                            .font(.caption2.weight(.medium))
+                                    }
+                                }
+                                .buttonStyle(PilotSubtleButtonStyle(size: .compact))
                             }
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 5)
+                            .background(
+                                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                    .fill(colorScheme == .dark ? Color.white.opacity(0.06) : Color(NSColor.controlBackgroundColor))
+                            )
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                    .strokeBorder(Color.primary.opacity(colorScheme == .dark ? 0.14 : 0.10), lineWidth: 0.75)
+                            )
                         }
 
                         Text(L10n.t(
@@ -1352,38 +1525,59 @@ private struct AddAccountSheetView: View {
 
                         HStack(spacing: 6) {
                             PilotTextField(placeholder: "http://127.0.0.1:.../oauth-callback?code=...", text: $manualOAuthInput)
-                            Button(L10n.t(zhHans: "提交", zhHant: "提交", en: "Submit", ru: "Отправить", lang)) {
+                            Button {
                                 submitManualCallback()
+                            } label: {
+                                Text(L10n.t(zhHans: "提交", zhHant: "提交", en: "Submit", ru: "Отправить", lang))
+                                    .font(.caption.weight(.semibold))
                             }
-                            .buttonStyle(.borderedProminent)
-                            .controlSize(.small)
+                            .buttonStyle(PilotSubtleButtonStyle(size: .compact, tint: .accentColor, isActive: true))
                             .disabled(manualOAuthInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                         }
                     }
                 }
             } else {
                 Text(L10n.t(
-                    zhHans: "将在系统浏览器打开 Google 授权页，授权完成后自动回传至本机回环端口，并经由 Pilot 代理换取令牌与拉取配额。",
-                    zhHant: "將在系統瀏覽器開啟 Google 授權頁，授權完成後自動回傳至本機迴環埠，並經由 Pilot 代理換取權杖與拉取配額。",
-                    en: "Opens Google sign-in in your browser and exchanges the token via Pilot's local proxy without requiring TUN mode.",
-                    ru: "Откроет вход Google в браузере и обменяет токен через прокси Pilot без режима TUN.",
+                    zhHans: "可直接打开系统默认浏览器登录，或先复制登录链接再粘贴到无痕窗口 / 其他浏览器完成授权；授权后自动回传至本机回环端口并经 Pilot 代理换取令牌与额度。",
+                    zhHant: "可直接開啟系統預設瀏覽器登入，或先複製登入連結再貼上到無痕視窗 / 其他瀏覽器完成授權；授權後自動回傳至本機迴環埠並經 Pilot 代理換取權杖與額度。",
+                    en: "Open your default browser directly, or copy the login link to paste into any browser or incognito window; Pilot receives the loopback callback and exchanges tokens via your proxy.",
+                    ru: "Откройте браузер по умолчанию или скопируйте ссылку для входа в другом браузере / режиме инкогнито.",
                     lang
                 ))
                 .font(.caption)
                 .foregroundStyle(.secondary)
 
-                Button {
-                    localError = nil
-                    accountStore.startOAuthLogin(clientKind: clientKind)
-                } label: {
-                    Label(
-                        L10n.t(zhHans: "打开浏览器开始 OAuth 登录", zhHant: "開啟瀏覽器開始 OAuth 登入", en: "Open Browser for OAuth Sign-In", ru: "Войти через браузер (OAuth)", lang),
-                        systemImage: "safari"
-                    )
-                    .font(.caption.weight(.semibold))
+                HStack(spacing: 8) {
+                    Button {
+                        localError = nil
+                        oauthStartedByCopyLink = false
+                        didCopyOAuthURL = false
+                        accountStore.startOAuthLogin(clientKind: clientKind, openBrowser: true)
+                    } label: {
+                        HStack(spacing: 5) {
+                            Image(systemName: "safari")
+                                .font(.caption.weight(.semibold))
+                            Text(L10n.t(zhHans: "打开浏览器登录", zhHant: "開啟瀏覽器登入", en: "Open Browser", ru: "Открыть браузер", lang))
+                                .font(.caption.weight(.semibold))
+                        }
+                    }
+                    .buttonStyle(PilotSubtleButtonStyle(size: .regular, tint: .accentColor, isActive: true))
+
+                    Button {
+                        localError = nil
+                        oauthStartedByCopyLink = true
+                        didCopyOAuthURL = true
+                        accountStore.startOAuthLogin(clientKind: clientKind, openBrowser: false)
+                    } label: {
+                        HStack(spacing: 5) {
+                            Image(systemName: "doc.on.doc")
+                                .font(.caption.weight(.medium))
+                            Text(L10n.t(zhHans: "复制登录链接（自选浏览器）", zhHant: "複製登入連結（自選瀏覽器）", en: "Copy Login Link", ru: "Скопировать ссылку", lang))
+                                .font(.caption.weight(.medium))
+                        }
+                    }
+                    .buttonStyle(PilotSubtleButtonStyle(size: .regular))
                 }
-                .buttonStyle(.borderedProminent)
-                .controlSize(.regular)
             }
         }
     }
@@ -1403,14 +1597,13 @@ private struct AddAccountSheetView: View {
             PilotTextField(placeholder: "1//0...", text: $refreshTokenInput)
 
             HStack {
-                Picker("", selection: $clientKind) {
-                    Text(L10n.t(zhHans: "个人标准版", zhHant: "個人標準版", en: "Standard", ru: "Личный", lang))
-                        .tag(OAuthClientKind.standard)
-                    Text("GCP")
-                        .tag(OAuthClientKind.enterpriseGCP)
-                }
-                .pickerStyle(.segmented)
-                .labelsHidden()
+                PilotSegmentedControl(
+                    options: [
+                        (L10n.t(zhHans: "个人标准版", zhHant: "個人標準版", en: "Standard", ru: "Личный", lang), OAuthClientKind.standard),
+                        ("GCP", OAuthClientKind.enterpriseGCP)
+                    ],
+                    selection: $clientKind
+                )
                 .frame(width: 170)
 
                 Spacer()
@@ -1418,54 +1611,183 @@ private struct AddAccountSheetView: View {
                 Button {
                     submitRefreshToken()
                 } label: {
-                    if isSubmitting {
-                        ProgressView().controlSize(.mini)
-                    } else {
+                    HStack(spacing: 4) {
+                        if isSubmitting {
+                            ProgressView().controlSize(.mini)
+                        }
                         Text(L10n.t(zhHans: "验证并添加", zhHant: "驗證並新增", en: "Verify & Add", ru: "Добавить", lang))
+                            .font(.caption.weight(.semibold))
                     }
                 }
-                .buttonStyle(.borderedProminent)
-                .controlSize(.small)
+                .buttonStyle(PilotSubtleButtonStyle(size: .regular, tint: .accentColor, isActive: true))
                 .disabled(isSubmitting || refreshTokenInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
         }
     }
 
     private var backupTabContent: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: 9) {
             Text(L10n.t(
-                zhHans: "兼容导入或导出 Antigravity-Manager 备份 JSON（{\"accounts\": [{\"email\", \"refresh_token\"}]}）。",
-                zhHant: "相容匯入或匯出 Antigravity-Manager 備份 JSON（{\"accounts\": [{\"email\", \"refresh_token\"}]}）。",
-                en: "Import or export Antigravity-Manager compatible JSON backups ({\"accounts\": [{\"email\", \"refresh_token\"}]}).",
-                ru: "Импорт и экспорт JSON-копий, совместимых с Antigravity-Manager.",
+                zhHans: "直接粘贴账号 JSON（兼容数组、{\"accounts\": [...]}、单账号对象或嵌套 token.refresh_token，可省略 email），或选择 .json 文件导入。",
+                zhHant: "直接貼上帳號 JSON（相容陣列、{\"accounts\": [...]}、單帳號物件或巢狀 token.refresh_token，可省略 email），或選擇 .json 檔案匯入。",
+                en: "Paste account JSON directly (supports arrays, {\"accounts\": [...]}, single objects, or nested token.refresh_token; email is optional), or choose a .json file.",
+                ru: "Вставьте JSON аккаунтов напрямую или выберите файл .json.",
                 lang
             ))
             .font(.caption)
             .foregroundStyle(.secondary)
 
-            HStack(spacing: 10) {
+            HStack(spacing: 6) {
+                if let count = parsedPastePreviewCount {
+                    if count > 0 {
+                        HStack(spacing: 4) {
+                            Image(systemName: "checkmark.circle.fill")
+                                .font(.caption2)
+                                .foregroundStyle(.green)
+                            Text(L10n.t(
+                                zhHans: "已识别 \(count) 个有效账号",
+                                zhHant: "已識別 \(count) 個有效帳號",
+                                en: "Detected \(count) valid account(s)",
+                                ru: "Найдено аккаунтов: \(count)",
+                                lang
+                            ))
+                            .font(.caption2.weight(.medium))
+                            .foregroundStyle(.green)
+                        }
+                    } else {
+                        HStack(spacing: 4) {
+                            Image(systemName: "exclamationmark.triangle.fill")
+                                .font(.caption2)
+                                .foregroundStyle(.orange)
+                            Text(L10n.t(
+                                zhHans: "未识别到 refresh_token，请检查 JSON 格式",
+                                zhHant: "未識別到 refresh_token，請檢查 JSON 格式",
+                                en: "No refresh_token detected — check JSON syntax",
+                                ru: "refresh_token не найден — проверьте JSON",
+                                lang
+                            ))
+                            .font(.caption2.weight(.medium))
+                            .foregroundStyle(.orange)
+                        }
+                    }
+                } else {
+                    Text(L10n.t(
+                        zhHans: "支持从剪贴板直接粘贴多条账号 JSON",
+                        zhHant: "支援從剪貼簿直接貼上多筆帳號 JSON",
+                        en: "Paste one or multiple accounts in JSON format",
+                        ru: "Вставьте JSON с одним или несколькими аккаунтами",
+                        lang
+                    ))
+                    .font(.caption2)
+                    .foregroundStyle(.tertiary)
+                }
+
+                Spacer(minLength: 4)
+
+                Button {
+                    if let str = NSPasteboard.general.string(forType: .string) {
+                        localError = nil
+                        jsonPasteInput = str
+                    }
+                } label: {
+                    HStack(spacing: 3.5) {
+                        Image(systemName: "doc.on.clipboard")
+                            .font(.system(size: 10, weight: .medium))
+                        Text(L10n.t(zhHans: "粘贴", zhHant: "貼上", en: "Paste", ru: "Вставить", lang))
+                            .font(.caption2.weight(.medium))
+                    }
+                }
+                .buttonStyle(PilotSubtleButtonStyle(size: .compact))
+
+                if !jsonPasteInput.isEmpty {
+                    Button {
+                        localError = nil
+                        jsonPasteInput = ""
+                    } label: {
+                        Text(L10n.t(zhHans: "清空", zhHant: "清空", en: "Clear", ru: "Очистить", lang))
+                            .font(.caption2.weight(.medium))
+                    }
+                    .buttonStyle(PilotSubtleButtonStyle(size: .compact))
+                }
+            }
+
+            ZStack(alignment: .topLeading) {
+                TextEditor(text: $jsonPasteInput)
+                    .font(.system(size: 11, design: .monospaced))
+                    .scrollContentBackground(.hidden)
+                    .padding(6)
+                    .frame(height: 132)
+                    .background(
+                        RoundedRectangle(cornerRadius: 7, style: .continuous)
+                            .fill(colorScheme == .dark ? Color.white.opacity(0.06) : Color(NSColor.controlBackgroundColor))
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 7, style: .continuous)
+                            .strokeBorder(Color.primary.opacity(colorScheme == .dark ? 0.16 : 0.12), lineWidth: 0.75)
+                    )
+
+                if jsonPasteInput.isEmpty {
+                    Text("[{\"email\": \"user@gmail.com\", \"refresh_token\": \"1//0...\"}]")
+                        .font(.system(size: 11, design: .monospaced))
+                        .foregroundStyle(.tertiary)
+                        .padding(.horizontal, 11)
+                        .padding(.vertical, 9)
+                        .allowsHitTesting(false)
+                }
+            }
+
+            HStack(spacing: 8) {
+                Button {
+                    submitPastedJSON()
+                } label: {
+                    HStack(spacing: 4) {
+                        if isSubmitting {
+                            ProgressView().controlSize(.mini)
+                        } else {
+                            Image(systemName: "checkmark.circle")
+                                .font(.caption.weight(.semibold))
+                        }
+                        let countSuffix = (parsedPastePreviewCount ?? 0) > 0 ? " (\(parsedPastePreviewCount!))" : ""
+                        Text(L10n.t(
+                            zhHans: "解析并导入\(countSuffix)",
+                            zhHant: "解析並匯入\(countSuffix)",
+                            en: "Verify & Import\(countSuffix)",
+                            ru: "Импортировать\(countSuffix)",
+                            lang
+                        ))
+                        .font(.caption.weight(.semibold))
+                    }
+                }
+                .buttonStyle(PilotSubtleButtonStyle(size: .regular, tint: .accentColor, isActive: true))
+                .disabled(isSubmitting || (parsedPastePreviewCount ?? 0) == 0)
+
+                Spacer(minLength: 4)
+
                 Button {
                     pickAndImportBackup()
                 } label: {
-                    Label(
-                        L10n.t(zhHans: "导入 JSON 备份...", zhHant: "匯入 JSON 備份...", en: "Import JSON Backup...", ru: "Импорт JSON...", lang),
-                        systemImage: "square.and.arrow.down"
-                    )
+                    HStack(spacing: 4) {
+                        Image(systemName: "folder")
+                            .font(.caption2.weight(.medium))
+                        Text(L10n.t(zhHans: "选择文件…", zhHant: "選擇檔案…", en: "From File…", ru: "Из файла…", lang))
+                            .font(.caption.weight(.medium))
+                    }
                 }
-                .buttonStyle(.borderedProminent)
-                .controlSize(.small)
+                .buttonStyle(PilotSubtleButtonStyle(size: .regular))
+                .disabled(isSubmitting)
 
                 Button {
                     exportBackupPanel()
                 } label: {
-                    Label(
-                        L10n.t(zhHans: "导出 JSON 备份...", zhHant: "匯出 JSON 備份...", en: "Export JSON Backup...", ru: "Экспорт JSON...", lang),
-                        systemImage: "square.and.arrow.up"
-                    )
+                    HStack(spacing: 4) {
+                        Image(systemName: "square.and.arrow.up")
+                            .font(.caption2.weight(.medium))
+                        Text(L10n.t(zhHans: "导出…", zhHant: "匯出…", en: "Export…", ru: "Экспорт…", lang))
+                            .font(.caption.weight(.medium))
+                    }
                 }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
-                .disabled(accountStore.accounts.isEmpty)
+                .buttonStyle(PilotSubtleButtonStyle(size: .regular))
+                .disabled(accountStore.accounts.isEmpty || isSubmitting)
             }
         }
     }
@@ -1497,9 +1819,25 @@ private struct AddAccountSheetView: View {
                     L10n.t(zhHans: "已添加账号：\(acc.email)", zhHant: "已新增帳號：\(acc.email)", en: "Added account: \(acc.email)", ru: "Добавлен: \(acc.email)", lang),
                     isError: false
                 )
-                isPresented = false
+                onDismiss()
             } catch {
                 localError = error.localizedDescription
+            }
+        }
+    }
+
+    private func submitPastedJSON() {
+        localError = nil
+        isSubmitting = true
+        let raw = jsonPasteInput
+        Task {
+            defer { isSubmitting = false }
+            let result = await accountStore.importBackupJSON(text: raw)
+            if result.imported > 0 {
+                jsonPasteInput = ""
+                onDismiss()
+            } else {
+                localError = result.lastError ?? L10n.t("导入失败，请检查代理与 token 有效性", "Import failed. Check proxy and token validity.", lang)
             }
         }
     }
@@ -1510,10 +1848,13 @@ private struct AddAccountSheetView: View {
         panel.allowsMultipleSelection = false
         panel.canChooseDirectories = false
         if panel.runModal() == .OK, let url = panel.url {
+            localError = nil
+            isSubmitting = true
             Task {
+                defer { isSubmitting = false }
                 let imported = await accountStore.importBackupJSON(from: url)
                 if imported > 0 {
-                    isPresented = false
+                    onDismiss()
                 }
             }
         }
@@ -1531,7 +1872,7 @@ private struct AddAccountSheetView: View {
                     L10n.t(zhHans: "已导出账号备份（0600 权限）", zhHant: "已匯出帳號備份（0600 權限）", en: "Exported account backup (0600)", ru: "Резервная копия сохранена (0600)", lang),
                     isError: false
                 )
-                isPresented = false
+                onDismiss()
             } catch {
                 localError = error.localizedDescription
             }

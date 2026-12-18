@@ -339,15 +339,128 @@ enum AntigravityCredentialStore {
         return updatedJSON
     }
 
+    /// Strips all secret token/email fields from a unified Keychain payload while preserving
+    /// non-secret client metadata (`go-keyring-base64:` prefix, `writer_id`, `auth_method`, extra keys).
+    static func extractUnifiedTemplatePayload(from existingRaw: String) throws -> String {
+        let trimmed = existingRaw.trimmingCharacters(in: .whitespacesAndNewlines)
+        let prefix = "go-keyring-base64:"
+        let hadPrefix = trimmed.hasPrefix(prefix)
+        let jsonString: String
+        if hadPrefix {
+            let b64 = String(trimmed.dropFirst(prefix.count)).trimmingCharacters(in: .whitespacesAndNewlines)
+            guard let decoded = Data(base64Encoded: b64),
+                  let str = String(data: decoded, encoding: .utf8) else {
+                throw AntigravityCredentialError.unifiedKeychainUnsupportedFormat("invalid go-keyring-base64 data")
+            }
+            jsonString = str
+        } else {
+            jsonString = trimmed
+        }
+
+        guard let jsonData = jsonString.data(using: .utf8),
+              var root = try JSONSerialization.jsonObject(with: jsonData) as? [String: Any],
+              var tokenObj = root["token"] as? [String: Any] else {
+            throw AntigravityCredentialError.unifiedKeychainUnsupportedFormat("missing root/token object")
+        }
+
+        tokenObj["access_token"] = ""
+        tokenObj["refresh_token"] = ""
+        tokenObj["expiry"] = ""
+        root["token"] = tokenObj
+        root["id_token_email"] = ""
+        root["id_token"] = NSNull()
+
+        let sanitizedData = try JSONSerialization.data(withJSONObject: root, options: [.sortedKeys])
+        guard let sanitizedJSON = String(data: sanitizedData, encoding: .utf8) else {
+            throw AntigravityCredentialError.unifiedKeychainUnsupportedFormat("failed to serialize template")
+        }
+        return hadPrefix ? (prefix + Data(sanitizedJSON.utf8).base64EncodedString()) : sanitizedJSON
+    }
+
+    private struct UnifiedTemplateCacheFile: Codable {
+        var version: Int = 1
+        var rawTemplate: String
+
+        enum CodingKeys: String, CodingKey {
+            case version
+            case rawTemplate = "raw_template"
+        }
+    }
+
+    static func loadUnifiedTemplate(from url: URL) -> String? {
+        guard let data = try? Data(contentsOf: url),
+              let cached = try? JSONDecoder().decode(UnifiedTemplateCacheFile.self, from: data) else {
+            return nil
+        }
+        let trimmed = cached.rawTemplate.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? nil : trimmed
+    }
+
+    static func saveUnifiedTemplate(from existingRaw: String, to url: URL) {
+        guard let sanitized = try? extractUnifiedTemplatePayload(from: existingRaw) else { return }
+        let file = UnifiedTemplateCacheFile(version: 1, rawTemplate: sanitized)
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        guard let data = try? encoder.encode(file) else { return }
+        try? AppSupport.atomicWriteSecure(data, to: url)
+    }
+
+    /// Checks whether a macOS Keychain item exists using metadata lookup only (no `-w`, never triggers password prompt).
+    static func keychainEntryExists(service: String, account: String, keychainURL: URL? = nil) throws -> Bool {
+        var args = ["find-generic-password", "-s", service, "-a", account]
+        if let keychainURL {
+            args.append(keychainURL.path)
+        }
+        let output = try runSecurityCommand(arguments: args, timeoutSeconds: 8.0)
+        if output.status == 0 {
+            return true
+        }
+        if output.status == 44 {
+            return false
+        }
+        throw AntigravityCredentialError.keychainCommandFailed("find-generic-password metadata exited with \(output.status)")
+    }
+
+    /// Replaces a macOS Keychain item with an open ACL (`-A`) via `delete` + `add -U ... -A`.
+    /// On macOS, `add-generic-password -U` on an existing item preserves its old restrictive ACL (ignoring `-A`);
+    /// deleting first (which never reads the secret and never prompts) and recreating fresh ensures `-A` takes effect
+    /// so subsequent switches and Antigravity launches do not trigger repeated password prompts.
+    static func replaceKeychainEntryWithOpenACL(
+        service: String,
+        account: String,
+        value: String,
+        keychainURL: URL? = nil,
+        timeoutSeconds: TimeInterval = 12.0
+    ) throws {
+        var deleteArgs = ["delete-generic-password", "-s", service, "-a", account]
+        if let keychainURL {
+            deleteArgs.append(keychainURL.path)
+        }
+        _ = try? runSecurityCommand(arguments: deleteArgs, timeoutSeconds: 8.0)
+
+        let escapedService = escapeSecurityInteractiveArg(service)
+        let escapedAccount = escapeSecurityInteractiveArg(account)
+        let escapedValue = escapeSecurityInteractiveArg(value)
+        let pathClause = keychainURL.map { " \"\(escapeSecurityInteractiveArg($0.path))\"" } ?? ""
+        let cmdLine = "add-generic-password -U -s \"\(escapedService)\" -a \"\(escapedAccount)\" -w \"\(escapedValue)\" -A\(pathClause)\n"
+        let output = try runSecurityCommand(arguments: ["-i"], stdinData: Data(cmdLine.utf8), timeoutSeconds: timeoutSeconds)
+        let errText = String(data: output.stderr, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if output.status != 0 || errText.lowercased().contains("error") {
+            throw AntigravityCredentialError.keychainCommandFailed("write \(service)/\(account) failed (status \(output.status)): \(errText)")
+        }
+    }
+
     static func syncUnifiedAppKeychain(
         account: ManagedAccount,
         appVersion: String?,
         homeDir: URL = defaultHomeDirectory(),
         keychainURL: URL? = nil,
-        markerExistsOverride: Bool? = nil
+        markerExistsOverride: Bool? = nil,
+        templateURL: URL? = nil
     ) throws {
         let markerExists = markerExistsOverride ?? unifiedSessionMarkerExists(homeDir: homeDir)
         let requiresUnified = requiresUnifiedAppKeychain(version: appVersion, markerExists: markerExists)
+        let resolvedTemplateURL: URL? = templateURL ?? (keychainURL == nil ? AppSupport().accountUnifiedTemplateURL : nil)
 
         func readUnified() throws -> String? {
             var args = ["find-generic-password", "-s", "gemini", "-a", "antigravity-unified", "-w"]
@@ -364,32 +477,44 @@ enum AntigravityCredentialStore {
             throw AntigravityCredentialError.keychainCommandFailed("find-generic-password exited with \(output.status)")
         }
 
-        func writeUnified(_ value: String) throws {
-            let escaped = escapeSecurityInteractiveArg(value)
-            let pathClause: String
-            if let keychainURL {
-                pathClause = " \"\(escapeSecurityInteractiveArg(keychainURL.path))\""
-            } else {
-                pathClause = ""
-            }
-            let cmdLine = "add-generic-password -U -s \"gemini\" -a \"antigravity-unified\" -w \"\(escaped)\"\(pathClause)\n"
-            let output = try runSecurityCommand(arguments: ["-i"], stdinData: Data(cmdLine.utf8))
-            guard output.status == 0 else {
-                let err = String(data: output.stderr, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-                throw AntigravityCredentialError.keychainCommandFailed("update unified exited \(output.status): \(err)")
-            }
-        }
-
-        guard let oldRaw = try readUnified() else {
+        // 1. Metadata-only existence check (no `-w` -> zero Keychain password prompt).
+        let exists = try keychainEntryExists(service: "gemini", account: "antigravity-unified", keychainURL: keychainURL)
+        guard exists else {
             if requiresUnified {
                 throw AntigravityCredentialError.unifiedKeychainMissing
             }
             return
         }
 
-        let updated = try buildUnifiedAppPayload(existingRaw: oldRaw, account: account)
-        try writeUnified(updated)
+        // 2. Use cached non-secret envelope template when available so future switches never read
+        // the old Keychain secret (even if Antigravity refreshed tokens and reset the ACL).
+        let baseRaw: String
+        if let resolvedTemplateURL,
+           let cachedTemplate = loadUnifiedTemplate(from: resolvedTemplateURL) {
+            baseRaw = cachedTemplate
+        } else {
+            guard let oldRaw = try readUnified() else {
+                if requiresUnified {
+                    throw AntigravityCredentialError.unifiedKeychainMissing
+                }
+                return
+            }
+            if let resolvedTemplateURL {
+                saveUnifiedTemplate(from: oldRaw, to: resolvedTemplateURL)
+            }
+            baseRaw = oldRaw
+        }
 
+        // 3. Build complete new payload in memory BEFORE touching Keychain, then replace with open ACL (`-A`).
+        let updated = try buildUnifiedAppPayload(existingRaw: baseRaw, account: account)
+        try replaceKeychainEntryWithOpenACL(
+            service: "gemini",
+            account: "antigravity-unified",
+            value: updated,
+            keychainURL: keychainURL
+        )
+
+        // 4. Verify readback against the newly created `-A` item (zero prompt).
         guard let verifiedRaw = try readUnified(),
               verifiedRaw.trimmingCharacters(in: .whitespacesAndNewlines) == updated else {
             throw AntigravityCredentialError.keychainCommandFailed("unified credential verification mismatch after write")
@@ -421,14 +546,12 @@ enum AntigravityCredentialStore {
         let jsonData = try JSONSerialization.data(withJSONObject: payload, options: [.sortedKeys])
         let fullValue = "go-keyring-base64:" + jsonData.base64EncodedString()
 
-        let escaped = escapeSecurityInteractiveArg(fullValue)
-        let pathClause = keychainURL.map { " \"\(escapeSecurityInteractiveArg($0.path))\"" } ?? ""
-        let cmdLine = "add-generic-password -U -s \"gemini\" -a \"antigravity\" -w \"\(escaped)\" -A\(pathClause)\n"
-        let out = try runSecurityCommand(arguments: ["-i"], stdinData: Data(cmdLine.utf8))
-        let errText = String(data: out.stderr, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        if out.status != 0 || errText.lowercased().contains("error") {
-            throw AntigravityCredentialError.keychainCommandFailed("write legacy keychain failed: \(errText)")
-        }
+        try replaceKeychainEntryWithOpenACL(
+            service: "gemini",
+            account: "antigravity",
+            value: fullValue,
+            keychainURL: keychainURL
+        )
     }
 
     static func extractEmailFromJWT(_ jwt: String) -> String? {
@@ -1068,14 +1191,16 @@ enum AntigravityCredentialStore {
         try AppSupport.atomicWriteSecure(settingsData, to: settingsURL)
 
         if syncKeychain, let tokenStr = String(data: tokenData, encoding: .utf8) {
-            let escaped = escapeSecurityInteractiveArg(tokenStr)
-            let pathClause = keychainURL.map { " \"\(escapeSecurityInteractiveArg($0.path))\"" } ?? ""
-            let cmdLine = "add-generic-password -U -s \"gemini\" -a \"antigravity-acp\" -w \"\(escaped)\" -A\(pathClause)\n"
-            let out = try runSecurityCommand(arguments: ["-i"], stdinData: Data(cmdLine.utf8), timeoutSeconds: 10.0)
+            try replaceKeychainEntryWithOpenACL(
+                service: "gemini",
+                account: "antigravity-acp",
+                value: tokenStr,
+                keychainURL: keychainURL,
+                timeoutSeconds: 10.0
+            )
             let verified = readKeychainEntry(service: "gemini", account: "antigravity-acp", keychainURL: keychainURL)
             if verified?.refreshToken != account.token.refreshToken {
-                let errText = String(data: out.stderr, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-                throw AntigravityCredentialError.keychainCommandFailed("ACP Keychain update verification failed: \(errText)")
+                throw AntigravityCredentialError.keychainCommandFailed("ACP Keychain update verification failed")
             }
         }
     }
@@ -1111,24 +1236,32 @@ enum AntigravityCredentialStore {
         return nil
     }
 
-    /// Explicit user-triggered local scan across Desktop, IDE, Keychain, CLI, and ACP plugin.
+    /// Explicit user-triggered local scan across Desktop, IDE, CLI, ACP plugin, with Keychain fallback.
+    /// Scans file-based stores first so users are not prompted for Keychain passwords when local files already hold tokens.
     static func discoverAllLocalRefreshTokens(homeDir: URL = defaultHomeDirectory()) -> [String] {
         var unique: [String] = []
-        let candidates: [String?] = [
-            readSystemKeychainCredential()?.refreshToken,
-            extractRefreshTokenFromSQLite(dbURL: hostStateDBURL(hostFolder: "Antigravity", homeDir: homeDir)),
-            extractRefreshTokenFromSQLite(dbURL: hostStateDBURL(hostFolder: "Antigravity IDE", homeDir: homeDir)),
-            readJetskiStandaloneCredential(homeDir: homeDir)?.refreshToken,
-            readCLICredentialPassive(homeDir: homeDir)?.refreshToken,
-            readACPCredentialPassive(homeDir: homeDir)?.refreshToken,
-            readKeychainEntry(service: "gemini", account: "antigravity-acp")?.refreshToken,
-        ]
-        for item in candidates {
+        func appendUnique(_ item: String?) {
             if let rt = item?.trimmingCharacters(in: .whitespacesAndNewlines),
                !rt.isEmpty,
                !unique.contains(rt) {
                 unique.append(rt)
             }
+        }
+
+        let fileCandidates: [String?] = [
+            extractRefreshTokenFromSQLite(dbURL: hostStateDBURL(hostFolder: "Antigravity", homeDir: homeDir)),
+            extractRefreshTokenFromSQLite(dbURL: hostStateDBURL(hostFolder: "Antigravity IDE", homeDir: homeDir)),
+            readJetskiStandaloneCredential(homeDir: homeDir)?.refreshToken,
+            readCLICredentialPassive(homeDir: homeDir)?.refreshToken,
+            readACPCredentialPassive(homeDir: homeDir)?.refreshToken,
+        ]
+        for item in fileCandidates {
+            appendUnique(item)
+        }
+
+        if unique.isEmpty {
+            appendUnique(readSystemKeychainCredential()?.refreshToken)
+            appendUnique(readKeychainEntry(service: "gemini", account: "antigravity-acp")?.refreshToken)
         }
         return unique
     }

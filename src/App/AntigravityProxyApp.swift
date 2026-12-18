@@ -4699,10 +4699,26 @@ enum SmokeTestRunner {
             let parsedRaw = try? GoogleOAuthService.parseManualOAuthInput("4%2F0A_raw_code")
             check(parsedRaw?.code == "4/0A_raw_code" && parsedRaw?.state == nil, "parseManualOAuthInput decodes raw code")
 
-            // 3. Antigravity-Manager backup JSON compatibility
+            // 3. Antigravity-Manager backup JSON compatibility (strict + lenient paste formats)
             let backupRaw = #"{"accounts":[{"email":" A@Example.test ","refresh_token":"1//rt-a"},{"email":"b@example.test","refresh_token":"1//rt-b"}]}"#
             let backupRecords = (try? AccountBackupParser.parse(data: Data(backupRaw.utf8))) ?? []
             check(backupRecords.count == 2 && backupRecords[0].refreshToken == "1//rt-a" && backupRecords[0].email == "A@Example.test", "AccountBackupParser parses Antigravity-Manager envelope format")
+
+            let noEmailArray = #"[{"refresh_token":"1//rt-no-email"},{"refresh_token":"1//rt-no-email"}]"#
+            let noEmailParsed = (try? AccountBackupParser.parse(text: noEmailArray)) ?? []
+            check(noEmailParsed.count == 1 && noEmailParsed[0].refreshToken == "1//rt-no-email" && noEmailParsed[0].email.isEmpty, "AccountBackupParser parses email-less JSON array and deduplicates refresh_token")
+
+            let camelSingle = #"{"refreshToken":"1//rt-camel","oauthClientKey":"standard"}"#
+            let camelParsed = (try? AccountBackupParser.parse(text: camelSingle)) ?? []
+            check(camelParsed.count == 1 && camelParsed[0].refreshToken == "1//rt-camel" && camelParsed[0].oauthClientKey == "standard", "AccountBackupParser parses camelCase single JSON object")
+
+            let nestedManagerFile = """
+            ```json
+            {"email":"nested@example.test","token":{"refresh_token":"1//rt-nested","oauth_client_key":"enterprise_gcp"}}
+            ```
+            """
+            let nestedParsed = (try? AccountBackupParser.parse(text: nestedManagerFile)) ?? []
+            check(nestedParsed.count == 1 && nestedParsed[0].refreshToken == "1//rt-nested" && nestedParsed[0].email == "nested@example.test" && nestedParsed[0].oauthClientKey == "enterprise_gcp", "AccountBackupParser strips markdown fences and extracts nested token.refresh_token")
 
             // 4. Dual-window (5h & 7d) v1internal quota merge & 5h resetTime backfill
             let future5h = AntigravityCredentialStore.formatRFC3339UTC(epochSeconds: Int64(Date().timeIntervalSince1970) + 14_400)
@@ -4893,16 +4909,24 @@ enum SmokeTestRunner {
                 }
                 check(rejectedMissing, "syncUnifiedAppKeychain refuses to fabricate missing unified entry")
 
-                // Seed fixture and verify in-place update + readback
+                // Seed fixture and verify open-ACL replace + template cache + second switch without reading old secret
+                let templateCacheURL = acctTmpDir.appendingPathComponent("unified_template.json")
+                let existsBeforeSeed = (try? AntigravityCredentialStore.keychainEntryExists(service: "gemini", account: "antigravity-unified", keychainURL: tempKeychain)) ?? true
+                check(!existsBeforeSeed, "keychainEntryExists returns false before seeding")
+
                 let addRc = runSec(["add-generic-password", "-s", "gemini", "-a", "antigravity-unified", "-w", fixtureRaw, "-A", tempKeychain.path])
                 check(addRc == 0, "Seeded isolated temp Keychain fixture")
+                let existsAfterSeed = (try? AntigravityCredentialStore.keychainEntryExists(service: "gemini", account: "antigravity-unified", keychainURL: tempKeychain)) ?? false
+                check(existsAfterSeed, "keychainEntryExists returns true via metadata-only lookup")
+
                 var syncOK = false
                 do {
                     try AntigravityCredentialStore.syncUnifiedAppKeychain(
                         account: personalAccount,
                         appVersion: "2.40.0",
                         keychainURL: tempKeychain,
-                        markerExistsOverride: true
+                        markerExistsOverride: true,
+                        templateURL: templateCacheURL
                     )
                     syncOK = true
                 } catch {
@@ -4911,6 +4935,40 @@ enum SmokeTestRunner {
                 check(syncOK, "syncUnifiedAppKeychain updates and verifies isolated macOS Keychain")
                 let readBack = AntigravityCredentialStore.readSystemKeychainCredential(keychainURL: tempKeychain)
                 check(readBack?.refreshToken == "1//personal-refresh" && readBack?.email == "user@gmail.com", "readSystemKeychainCredential parses updated isolated Keychain")
+
+                // Verify cached template strips all secrets while preserving writer_id metadata and 0600 permissions
+                let tplMode = (try? FileManager.default.attributesOfItem(atPath: templateCacheURL.path)[.posixPermissions] as? NSNumber)?.intValue ?? 0
+                check((tplMode & 0o777) == 0o600, "Cached unified template has strict 0600 permissions")
+                if let cachedRaw = AntigravityCredentialStore.loadUnifiedTemplate(from: templateCacheURL),
+                   cachedRaw.hasPrefix("go-keyring-base64:"),
+                   let tplData = Data(base64Encoded: String(cachedRaw.dropFirst("go-keyring-base64:".count))),
+                   let tplObj = try? JSONSerialization.jsonObject(with: tplData) as? [String: Any],
+                   let tplTok = tplObj["token"] as? [String: Any] {
+                    check((tplTok["refresh_token"] as? String) == "" && (tplTok["access_token"] as? String) == "" && (tplObj["id_token_email"] as? String) == "", "Cached unified template strips all secret tokens and email")
+                    check(tplObj["writer_id"] as? String == "client" && tplTok["extra"] as? String == "keep", "Cached unified template retains non-secret envelope metadata")
+                } else {
+                    check(false, "Cached unified template failed to load")
+                }
+
+                // Second switch uses cached template directly (even if existing Keychain secret was overwritten with garbage)
+                _ = runSec(["delete-generic-password", "-s", "gemini", "-a", "antigravity-unified", tempKeychain.path])
+                _ = runSec(["add-generic-password", "-s", "gemini", "-a", "antigravity-unified", "-w", "unreadable-sentinel", "-A", tempKeychain.path])
+                var secondSyncOK = false
+                do {
+                    try AntigravityCredentialStore.syncUnifiedAppKeychain(
+                        account: corpAccount,
+                        appVersion: "2.40.0",
+                        keychainURL: tempKeychain,
+                        markerExistsOverride: true,
+                        templateURL: templateCacheURL
+                    )
+                    secondSyncOK = true
+                } catch {
+                    secondSyncOK = false
+                }
+                check(secondSyncOK, "Second syncUnifiedAppKeychain uses cached template without reading old secret")
+                let readBackSecond = AntigravityCredentialStore.readSystemKeychainCredential(keychainURL: tempKeychain)
+                check(readBackSecond?.refreshToken == "1//corp-refresh" && readBackSecond?.email == "corp@company.com", "Second switch writes target account cleanly via cached template")
 
                 // 8. Four-host isolation: CLI & ACP credential writes (including isolated ACP Keychain)
                 let isolatedHome = acctTmpDir.appendingPathComponent("HomeHostIsolation", isDirectory: true)
@@ -5157,9 +5215,16 @@ enum SmokeTestRunner {
             check(pickedExpiring?.id == highFreeAcct.id, "AccountStrategyPicker .expiringSoon selects earliest resetTime")
             check(pickedLeast?.id == highFreeAcct.id, "AccountStrategyPicker .leastUsed selects oldest lastUsedEpoch")
 
-            // Automation config defaults (strictly OFF) & 0600 persistence round-trip
+            // Automation config defaults (auto-switch/CLI sync OFF; silent quota polling ON at 15 min active-only) & 0600 persistence round-trip
             let defaultAutoCfg = AccountAutomationConfig()
-            check(!defaultAutoCfg.autoSwitchEnabled && !defaultAutoCfg.quotaPollingEnabled && !defaultAutoCfg.syncCliOnSwitch, "AccountAutomationConfig defaults all toggles to OFF")
+            check(
+                !defaultAutoCfg.autoSwitchEnabled
+                    && !defaultAutoCfg.syncCliOnSwitch
+                    && defaultAutoCfg.quotaPollingEnabled
+                    && defaultAutoCfg.pollIntervalMinutes == 15
+                    && defaultAutoCfg.pollActiveOnly,
+                "AccountAutomationConfig defaults autoSwitch/CLI sync OFF and silent polling ON at 15m active-only"
+            )
             var customCfg = defaultAutoCfg
             customCfg.autoSwitchEnabled = true
             customCfg.exhaustionThresholdPct = 20

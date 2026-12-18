@@ -183,6 +183,10 @@ struct AppSupport {
         accountsDirectory.appendingPathComponent("automation.json")
     }
 
+    var accountUnifiedTemplateURL: URL {
+        accountsDirectory.appendingPathComponent("unified_template.json")
+    }
+
     var accountBackupsDirectory: URL {
         root.appendingPathComponent("AccountBackups", isDirectory: true)
     }
