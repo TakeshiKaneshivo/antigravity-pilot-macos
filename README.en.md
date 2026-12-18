@@ -23,7 +23,7 @@ A **zero-intrusion**, 100% native macOS companion for **Antigravity & Gemini**. 
 > **Project Unarchived & Back in Active Development**: While **Antigravity `≥ 2.39.0`** now natively supports following the macOS system proxy without TUN, **Google Gemini macOS Desktop (`/Applications/Gemini.app`)** still requires TUN mode. We have unarchived the project and added **zero-intrusion, root-free TUN-free proxy support for Gemini**:
 >
 > - **Gemini No-TUN Proxy (Zero-Root)**: Switch between `Antigravity` and `Gemini` right from the top bar of **Proxy Overview**. Reuses our isolated runtime copy design with macOS 14+ `Network.framework` process-wide SOCKS5 proxy (`NW_DEFAULT_PRIVACY_CONTEXT`) + `HTTPS_PROXY` + POSIX hook — never modifies `/Applications/Gemini.app` and never touches TCC permissions or Keychain.
-> - **Antigravity `≥ 2.39.0` & Desktop Companion**: Automatically detects Antigravity `≥ 2.39.0` and displays a native-proxy notice, while keeping desktop-exclusive features (**menu bar live metrics & launch at login**, **automatic sleep prevention while running**, and **native macOS notifications**).
+> - **Antigravity `≥ 2.39.0` & Desktop Companion**: Automatically detects Antigravity `≥ 2.39.0` and displays a native-proxy notice, while keeping desktop-exclusive features (**4-host multi-account switching & quota guardian**, **menu bar live metrics & launch at login**, **automatic sleep prevention while running**, and **native macOS notifications**).
 > - **Monitor & Billing Plugin Only**: You can also install the standalone **[`plugin` branch](https://github.com/TakeshiKaneshivo/antigravity-pilot-macos/tree/plugin)** in-app dashboard directly without installing the desktop app.
 
 ---
@@ -176,6 +176,15 @@ Open `/Applications/Antigravity Pilot.app` to access six native tabs: **Proxy Ov
 ---
 
 ## Daily Usage & Maintenance
+
+### Multi-Account Management & 4-Host Switching
+
+Open **Accounts** from the sidebar to manage **Desktop**, **IDE**, **CLI**, and **ACP** credentials from a single vault:
+
+- **Add & Import Accounts**: Use **+ Add OAuth** (auto-open default browser or **Copy Login Link** for incognito/custom browsers), direct **Refresh Token** import, or click **Import ▾** to scan local 4-host installs and paste/import/export JSON backups.
+- **Per-Host Switching & Sync All**: Pick a target host (`Desktop` / `IDE` / `CLI` / `ACP` / `All`) in the top bar and open **`···`** on any account to **Switch for Host**, **Sync to All Hosts**, **Refresh Quota**, **Force Restart Switch**, or **Reset Device Fingerprint**. Toggle the **Privacy** button on the host bar to mask email addresses.
+- **Auto-Rotate & Silent Polling**: Under the **Auto-Rotate** sub-tab, **Silent Quota Polling** is enabled by default (`15 min`; supports `5 / 15 / 30 / 60 min` and active-only polling), while **Auto-Rotate on Exhaustion** and **Sync CLI on Manual Switch** default off and can be opted into with custom thresholds, strategies, and model pool preferences.
+- **Zero-Prompt Keychain Switching**: On Antigravity `≥ 2.40.0`, if macOS prompts for Keychain access on your very first switch, click **Always Allow** once — Pilot caches a stripped non-secret template and writes open-ACL entries so subsequent switches require no password prompt.
 
 ### Icon Switching & Custom Icons
 
